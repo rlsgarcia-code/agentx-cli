@@ -1,0 +1,14 @@
+[plugins]
+enabled = ["diffusion"]
+
+[plugins.core_shell]
+max_output_chars = 4000
+
+[plugins.apple_graph]
+base_url = "http://127.0.0.1:8000/v1.0"
+token_env = "APPLE_GRAPH_TOKEN"
+
+[plugins.diffusion]
+base_url = "http://127.0.0.1:8000"
+timeout_seconds = 120
+output_dir = "./outputs/diffusion"
