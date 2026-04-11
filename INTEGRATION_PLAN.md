@@ -9,7 +9,10 @@ Estado atual:
 - a base do antigo `web-cli` foi assimilada para `src/agentx_cli/engine/`
 - o namespace antigo `app` foi removido
 - o runtime paralelo foi descontinuado
-- o plugin system começou a convergir para dentro da engine principal
+- o plugin system convergiu para dentro da engine principal
+- browser commands usam namespace explícito `@web.*`
+- plugins usam namespaces explícitos e foco operacional
+- aliases legados de browser foram removidos
 
 ## Arquitetura Atual
 
@@ -46,7 +49,8 @@ Responsável por:
 - browser stack
 - state/schemas
 - command parser/executor
-- integração inicial de plugins
+- integração de plugins
+- foco de namespace por sessão
 
 Entradas principais:
 
@@ -64,7 +68,9 @@ A engine já suporta:
 - gerenciamento em sessão com `@plugins list|enable|disable`
 - `/` e `/path` como capacidades basais da engine
 - `@focus` e `@mode` para namespace lock operacional
-- aliases legados de browser ainda aceitos com aviso de depreciação
+- browser commands namespaced em `@web.*`
+- comandos implícitos sob foco
+- remoção dos aliases legados de browser
 
 Plugins já conectados à engine:
 
@@ -84,6 +90,7 @@ Estado:
 
 - plugin `diffusion` já implementado
 - comandos e NL já convergidos para a engine
+- ativação em sessão via `@plugins enable diffusion`
 
 ### `apple-graph-api`
 
@@ -98,5 +105,5 @@ Estado:
 ## Próximos Passos Reais
 
 1. Integrar `apple_graph` na engine com o mesmo modelo usado em `diffusion`.
-2. Portar o fluxo de attachment de arquivos para superfícies mais profundas da engine quando necessário.
+2. Endurecer a UX de prompt/autocomplete sob foco ativo.
 3. Integrar `excel_workspace`.

@@ -1,24 +1,87 @@
 # agentx-cli
 
-`agentx-cli` é a base de linha de comando do ecossistema AgentX.
+`agentx-cli` é a base de linha de comando do ecossistema AgentX. O repositório hoje já opera com runtime único, engine assimilada do antigo `web-cli`, plugins conectados à engine e um modelo de namespaces com foco operacional.
 
-Hoje o repositório gira em torno de um runtime único:
+## Estado Atual
 
-- `src/agentx_cli/engine/`: engine principal do CLI
-
-Plugins locais/oficiais entram como extensões da engine por meio de:
-
-- `src/agentx_plugin_sdk/`
-- `plugins/`
+- o runtime de produto é único e vive em `src/agentx_cli/engine/`
+- o namespace antigo `app` foi removido
+- browser commands agora usam namespace explícito `@web.*`
+- plugins usam namespaces explícitos como `@shell.*`, `@diffusion.*` e `@apple.*`
+- `@focus` e `@mode` permitem reduzir digitação sem poluir o espaço global
+- `/` e `/path` são capacidades basais da engine
+- `core_shell` é default-on com opt-out
+- `diffusion` é opt-in e pode ser ativado pelo próprio CLI
+- aliases legados de browser como `@goto` e `@click` foram removidos
 
 ## Estrutura
 
-- `src/agentx_cli/engine/`: runtime, strategies, shell, browser stack e schemas
+- `src/agentx_cli/engine/`: runtime, shell, browser stack, schemas e integração principal
 - `src/agentx_cli/`: entrypoint fino do CLI
-- `src/agentx_plugin_sdk/`: loader, registry e contratos de plugin
-- `plugins/`: plugins locais/oficiais em desenvolvimento
-- `tests/`: testes do loader, plugins e integração com a engine
-- `docs/`: documentação local do repositório
+- `src/agentx_plugin_sdk/`: contratos, loader e registry de plugins
+- `plugins/`: plugins locais/oficiais
+- `tests/`: testes do loader, plugins e integração da engine
+- `docs/`: documentação do repositório
+
+## Modelo Operacional
+
+Camadas de comando:
+
+- `global commands`: `@help`, `@plugins ...`, `@focus ...`, `@mode ...`, `@config ...`
+- `commands namespaced`: `@web.goto`, `@shell.ls`, `@diffusion.models`
+- `commands implícitos sob foco`: `goto`, `click`, `ls`, `models`, `generate`
+
+Fluxo de foco:
+
+- `@focus web`
+- `@focus shell`
+- `@focus web,shell`
+- `@focus clear`
+- `@mode web`
+- `@mode research`
+- `@mode image`
+
+Exemplos:
+
+```text
+@plugins list
+@plugins enable diffusion
+@plugins disable core_shell
+
+@web.goto https://example.com
+@shell.ls
+@diffusion.models
+
+@focus web
+goto https://example.com
+click "Sign in"
+
+@mode research
+search langgraph docs
+ls
+```
+
+Regras atuais:
+
+- `core_shell` é capability basal, `enabled_by_default`, removível via `@plugins disable core_shell`
+- `diffusion` é opt-in e pode ser ligado via `@plugins enable diffusion`
+- o espaço global deve permanecer pequeno e estável
+- comandos de domínio não devem vazar para o espaço global
+- foco é o mecanismo oficial para ergonomia sem perder organização
+
+Migração obrigatória de browser commands:
+
+- `@goto` -> `@web.goto`
+- `@search` -> `@web.search`
+- `@click` -> `@web.click`
+- `@type` -> `@web.type`
+- `@press` -> `@web.press`
+- `@scroll` -> `@web.scroll`
+- `@back` -> `@web.back`
+- `@elements` -> `@web.elements`
+- `@extract` -> `@web.extract`
+- `@url` -> `@web.url`
+- `@title` -> `@web.title`
 
 ## Uso
 
@@ -36,43 +99,6 @@ AGENTX_CLI_STRATEGY=tasks PYTHONPATH=src python3 -m agentx_cli.cli
 ```
 
 O bootstrap lê `agentx_cli.toml` na raiz do repositório para ativação/configuração de plugins.
-
-Comandos úteis dentro do próprio CLI:
-
-```text
-@plugins list
-@plugins enable diffusion
-@plugins disable core_shell
-@focus web
-@mode research
-@web.goto https://example.com
-goto https://example.com
-@shell.ls
-ls
-```
-
-Regras atuais:
-
-- `core_shell` é capability basal, `enabled_by_default`, removível só por opt-out
-- `diffusion` é opt-in e pode ser ligado pelo próprio CLI sem depender de env var
-- `/` e `/path` são capacidades basais da engine, não um fluxo opcional separado
-- comandos de plugin e browser estão convergindo para namespaces explícitos como `@web.*`, `@shell.*`, `@diffusion.*`
-- `@focus` e `@mode` permitem travar namespaces e usar comandos implícitos curtos
-- aliases globais legados de browser como `@goto` e `@click` foram removidos
-
-Migração recomendada:
-
-- `@goto` -> `@web.goto`
-- `@search` -> `@web.search`
-- `@click` -> `@web.click`
-- `@type` -> `@web.type`
-- `@press` -> `@web.press`
-- `@scroll` -> `@web.scroll`
-- `@back` -> `@web.back`
-- `@elements` -> `@web.elements`
-- `@extract` -> `@web.extract`
-- `@url` -> `@web.url`
-- `@title` -> `@web.title`
 
 ## Dependências
 
@@ -100,12 +126,8 @@ uv sync
 uv run playwright install chromium
 ```
 
-## Estado Atual
+## Documentação
 
-- a engine foi assimilada ao namespace `agentx_cli.engine`
-- o namespace antigo `app` foi removido
-- o runtime paralelo foi descontinuado
-- o plugin system já começou a convergir para dentro da engine
-- `core_shell` é default-on com opt-out via `@plugins disable core_shell`
-- `diffusion` pode ser ativado em runtime com `@plugins enable diffusion`
-- `/` e `/path` já são tratados como comportamento basal da engine
+- [docs/README.md](/Users/robinsongarcia/projects/agentx-cli/docs/README.md)
+- [docs/ARCHITECTURE.md](/Users/robinsongarcia/projects/agentx-cli/docs/ARCHITECTURE.md)
+- [docs/COMMIT_HISTORY.md](/Users/robinsongarcia/projects/agentx-cli/docs/COMMIT_HISTORY.md)
