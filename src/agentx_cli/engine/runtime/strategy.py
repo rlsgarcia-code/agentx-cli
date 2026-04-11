@@ -8,7 +8,7 @@ from agentx_cli.engine.schemas import AgentState, ParsedCommand
 from agentx_cli.engine.shell.results import RenderResult
 
 
-@dataclass(frozen=True)
+@dataclass
 class AgentXPromptProfile:
     suggestions: list[str] = field(default_factory=list)
     tips: dict[str, str] = field(default_factory=dict)
@@ -29,6 +29,8 @@ class AgentXCliStrategy(Protocol):
     def handle_session_input(self, text: str, state: AgentState) -> tuple[bool, RenderResult | None]: ...
 
     def parse_command(self, text: str) -> ParsedCommand: ...
+
+    def resolve_implicit_command(self, text: str, state: AgentState) -> ParsedCommand | None: ...
 
     def execute_command(self, command: ParsedCommand, state: AgentState) -> RenderResult: ...
 

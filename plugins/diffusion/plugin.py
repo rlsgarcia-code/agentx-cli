@@ -38,6 +38,12 @@ class DiffusionPlugin:
     timeout_seconds: float = 120.0
     output_dir: str = "./outputs/diffusion"
 
+    def namespace(self) -> str:
+        return "diffusion"
+
+    def focus_commands(self) -> list[str]:
+        return ["health", "models", "generate"]
+
     def configure(self, config: PluginConfig) -> None:
         self.base_url = str(config.values.get("base_url", self.base_url))
         self.timeout_seconds = float(config.values.get("timeout_seconds", self.timeout_seconds))
@@ -54,18 +60,18 @@ class DiffusionPlugin:
 
     def prompt_tips(self) -> dict[str, str]:
         return {
-            "@diffusion health": "Checa a API local do unified_diffusion.",
-            "@diffusion models": "Lista modelos disponíveis na API.",
-            "@diffusion generate": "Gera uma imagem pela API HTTP.",
+            "@diffusion.health": "Checa a API local do unified_diffusion.",
+            "@diffusion.models": "Lista modelos disponíveis na API.",
+            "@diffusion.generate": "Gera uma imagem pela API HTTP.",
         }
 
     def help_sections(self) -> list[str]:
         return [
-            "@diffusion health: checa a disponibilidade da API.",
-            "@diffusion models: lista ids de modelo disponíveis.",
-            '@diffusion generate --model <id> --prompt "..." [--output <path>]: gera uma imagem.',
-            '@diffusion verify-file --path <file> [--sha256 <hash>]: verifica um .safetensors local.',
-            "@diffusion register-local ...: registra um modelo local via API.",
+            "@diffusion.health: checa a disponibilidade da API.",
+            "@diffusion.models: lista ids de modelo disponíveis.",
+            '@diffusion.generate --model <id> --prompt "..." [--output <path>]: gera uma imagem.',
+            '@diffusion.verify-file --path <file> [--sha256 <hash>]: verifica um .safetensors local.',
+            "@diffusion.register-local ...: registra um modelo local via API.",
         ]
 
     def context_blocks(self) -> list[str]:
@@ -82,11 +88,11 @@ class DiffusionPlugin:
 
     def command_specs(self) -> list[PluginCommandSpec]:
         return [
-            PluginCommandSpec(name="@diffusion health", description="Checa a API unified_diffusion."),
-            PluginCommandSpec(name="@diffusion models", description="Lista modelos disponíveis."),
-            PluginCommandSpec(name="@diffusion generate", description="Gera imagem via API."),
-            PluginCommandSpec(name="@diffusion verify-file", description="Verifica um modelo local."),
-            PluginCommandSpec(name="@diffusion register-local", description="Registra um modelo local."),
+            PluginCommandSpec(name="@diffusion.health", description="Checa a API unified_diffusion."),
+            PluginCommandSpec(name="@diffusion.models", description="Lista modelos disponíveis."),
+            PluginCommandSpec(name="@diffusion.generate", description="Gera imagem via API."),
+            PluginCommandSpec(name="@diffusion.verify-file", description="Verifica um modelo local."),
+            PluginCommandSpec(name="@diffusion.register-local", description="Registra um modelo local."),
         ]
 
     def healthcheck(self) -> PluginHealthStatus:

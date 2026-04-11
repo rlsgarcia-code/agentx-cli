@@ -43,6 +43,12 @@ Comandos úteis dentro do próprio CLI:
 @plugins list
 @plugins enable diffusion
 @plugins disable core_shell
+@focus web
+@mode research
+@web.goto https://example.com
+goto https://example.com
+@shell.ls
+ls
 ```
 
 Regras atuais:
@@ -50,6 +56,23 @@ Regras atuais:
 - `core_shell` é capability basal, `enabled_by_default`, removível só por opt-out
 - `diffusion` é opt-in e pode ser ligado pelo próprio CLI sem depender de env var
 - `/` e `/path` são capacidades basais da engine, não um fluxo opcional separado
+- comandos de plugin e browser estão convergindo para namespaces explícitos como `@web.*`, `@shell.*`, `@diffusion.*`
+- `@focus` e `@mode` permitem travar namespaces e usar comandos implícitos curtos
+- aliases globais legados de browser como `@goto` e `@click` foram removidos
+
+Migração recomendada:
+
+- `@goto` -> `@web.goto`
+- `@search` -> `@web.search`
+- `@click` -> `@web.click`
+- `@type` -> `@web.type`
+- `@press` -> `@web.press`
+- `@scroll` -> `@web.scroll`
+- `@back` -> `@web.back`
+- `@elements` -> `@web.elements`
+- `@extract` -> `@web.extract`
+- `@url` -> `@web.url`
+- `@title` -> `@web.title`
 
 ## Dependências
 

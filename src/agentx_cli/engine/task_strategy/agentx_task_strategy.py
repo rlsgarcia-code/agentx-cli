@@ -103,6 +103,9 @@ class AgentXTaskStrategy:
 
         raise ValueError(f"Unknown command: @{command_token}")
 
+    def resolve_implicit_command(self, text: str, state: AgentState) -> ParsedCommand | None:
+        return None
+
     def execute_command(self, command: ParsedCommand, state: AgentState) -> RenderResult:
         if command.kind == "help_command":
             return self.help_text()

@@ -63,6 +63,8 @@ A engine já suporta:
 - ativação/configuração via `agentx_cli.toml`
 - gerenciamento em sessão com `@plugins list|enable|disable`
 - `/` e `/path` como capacidades basais da engine
+- `@focus` e `@mode` para namespace lock operacional
+- aliases legados de browser ainda aceitos com aviso de depreciação
 
 Plugins já conectados à engine:
 

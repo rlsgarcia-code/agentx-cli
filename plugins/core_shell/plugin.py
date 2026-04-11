@@ -22,6 +22,12 @@ class CoreShellPlugin:
     version: str = "0.1.0"
     max_output_chars: int = 4000
 
+    def namespace(self) -> str:
+        return "shell"
+
+    def focus_commands(self) -> list[str]:
+        return ["pwd", "cd", "ls", "cat", "view", "ps", "docker-ps"]
+
     def configure(self, config: PluginConfig) -> None:
         self.max_output_chars = int(config.values.get("max_output_chars", self.max_output_chars))
 
@@ -37,19 +43,19 @@ class CoreShellPlugin:
 
     def prompt_tips(self) -> dict[str, str]:
         return {
-            "@core_shell ls": "Lista arquivos do diretório atual ou de um caminho específico.",
-            "@core_shell view": "Visualiza conteúdo em modo somente leitura; usa nano -v quando solicitado.",
+            "@shell.ls": "Lista arquivos do diretório atual ou de um caminho específico.",
+            "@shell.view": "Visualiza conteúdo em modo somente leitura; usa nano -v quando solicitado.",
         }
 
     def help_sections(self) -> list[str]:
         return [
-            "@core_shell pwd: mostra o diretório atual.",
-            "@core_shell ls [path]: lista arquivos e pastas.",
-            "@core_shell cd <path>: navega entre diretórios sem escrever.",
-            "@core_shell cat <file>: mostra conteúdo de arquivo.",
-            "@core_shell view <file>: abre visualização read-only com nano -v.",
-            "@core_shell ps: lista processos.",
-            "@core_shell docker-ps: lista containers Docker.",
+            "@shell.pwd: mostra o diretório atual.",
+            "@shell.ls [path]: lista arquivos e pastas.",
+            "@shell.cd <path>: navega entre diretórios sem escrever.",
+            "@shell.cat <file>: mostra conteúdo de arquivo.",
+            "@shell.view <file>: abre visualização read-only com nano -v.",
+            "@shell.ps: lista processos.",
+            "@shell.docker-ps: lista containers Docker.",
         ]
 
     def context_blocks(self) -> list[str]:
@@ -67,13 +73,13 @@ class CoreShellPlugin:
 
     def command_specs(self) -> list[PluginCommandSpec]:
         return [
-            PluginCommandSpec(name="@core_shell pwd", description="Mostra diretório atual."),
-            PluginCommandSpec(name="@core_shell ls", description="Lista arquivos."),
-            PluginCommandSpec(name="@core_shell cd", description="Muda diretório de trabalho."),
-            PluginCommandSpec(name="@core_shell cat", description="Lê arquivo local."),
-            PluginCommandSpec(name="@core_shell view", description="Abre nano em modo readonly."),
-            PluginCommandSpec(name="@core_shell ps", description="Lista processos."),
-            PluginCommandSpec(name="@core_shell docker-ps", description="Lista containers Docker."),
+            PluginCommandSpec(name="@shell.pwd", description="Mostra diretório atual."),
+            PluginCommandSpec(name="@shell.ls", description="Lista arquivos."),
+            PluginCommandSpec(name="@shell.cd", description="Muda diretório de trabalho."),
+            PluginCommandSpec(name="@shell.cat", description="Lê arquivo local."),
+            PluginCommandSpec(name="@shell.view", description="Abre nano em modo readonly."),
+            PluginCommandSpec(name="@shell.ps", description="Lista processos."),
+            PluginCommandSpec(name="@shell.docker-ps", description="Lista containers Docker."),
         ]
 
     def healthcheck(self) -> PluginHealthStatus:

@@ -11,7 +11,7 @@ def toolbar_markup(text: str, profile: AgentXPromptProfile) -> str:
     stripped = text.strip()
     if not stripped:
         example = profile.suggestions[0] if profile.suggestions else "@help"
-        navigate = profile.suggestions[2] if len(profile.suggestions) > 2 else "@goto https://example.com"
+        navigate = profile.suggestions[2] if len(profile.suggestions) > 2 else "@web.goto https://example.com"
         return (
             f"<b>{escape_markup(example)}</b> to start, "
             f"<b>{escape_markup(navigate)}</b> to navigate, "

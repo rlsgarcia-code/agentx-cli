@@ -21,6 +21,12 @@ class AppleGraphPlugin:
     base_url: str = "http://127.0.0.1:8000/v1.0"
     token_env: str = "APPLE_GRAPH_TOKEN"
 
+    def namespace(self) -> str:
+        return "apple"
+
+    def focus_commands(self) -> list[str]:
+        return ["health", "me", "capabilities"]
+
     def configure(self, config: PluginConfig) -> None:
         self.base_url = str(config.values.get("base_url", self.base_url))
         self.token_env = str(config.values.get("token_env", self.token_env))
@@ -36,16 +42,16 @@ class AppleGraphPlugin:
 
     def prompt_tips(self) -> dict[str, str]:
         return {
-            "@apple me": "Mostra a identidade operacional do serviço Apple Graph local.",
-            "@apple capabilities": "Mostra capabilities disponíveis do serviço local.",
+            "@apple.me": "Mostra a identidade operacional do serviço Apple Graph local.",
+            "@apple.capabilities": "Mostra capabilities disponíveis do serviço local.",
         }
 
     def help_sections(self) -> list[str]:
         return [
-            "@apple health: checa a disponibilidade do serviço local.",
-            "@apple me: consulta a identidade operacional.",
-            "@apple capabilities: consulta capabilities atuais.",
-            "@apple calendar today: atalho planejado para agenda do dia.",
+            "@apple.health: checa a disponibilidade do serviço local.",
+            "@apple.me: consulta a identidade operacional.",
+            "@apple.capabilities: consulta capabilities atuais.",
+            "@apple.calendar today: atalho planejado para agenda do dia.",
         ]
 
     def context_blocks(self) -> list[str]:
@@ -74,10 +80,10 @@ class AppleGraphPlugin:
 
     def command_specs(self) -> list[PluginCommandSpec]:
         return [
-            PluginCommandSpec(name="@apple health", description="Checa a saúde do serviço local."),
-            PluginCommandSpec(name="@apple me", description="Consulta a identidade operacional."),
-            PluginCommandSpec(name="@apple capabilities", description="Consulta capabilities."),
-            PluginCommandSpec(name="@apple calendar today", description="Consulta planejada para agenda do dia."),
+            PluginCommandSpec(name="@apple.health", description="Checa a saúde do serviço local."),
+            PluginCommandSpec(name="@apple.me", description="Consulta a identidade operacional."),
+            PluginCommandSpec(name="@apple.capabilities", description="Consulta capabilities."),
+            PluginCommandSpec(name="@apple.calendar today", description="Consulta planejada para agenda do dia."),
         ]
 
     def healthcheck(self) -> PluginHealthStatus:

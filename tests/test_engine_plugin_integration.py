@@ -7,10 +7,10 @@ from agentx_cli.config import load_file_config
 from agentx_cli.engine.runtime.session import EngineSessionRuntime
 from agentx_cli.engine.browser_strategy.agentx_browser_strategy import AgentXBrowserStrategy
 from agentx_cli.engine.schemas import AgentState
-from agentx_cli.engine.shell.results import MultiBlockResult, SectionedListResult, StatusResult, TextBlockResult
+from agentx_cli.engine.shell.results import MultiBlockResult, PageSummaryResult, SectionedListResult, StatusResult, TextBlockResult
 from agentx_cli.engine.shell.renderer import TerminalRenderer
 from agentx_cli.engine.terminal import TerminalInput
-from agentx_plugin_sdk.loader import PluginLoader
+from agentx_plugin_sdk.loader import LoadedPlugin, PluginLoader, PluginRegistry
 from tests.test_diffusion_plugin import _start_server
 
 
@@ -83,6 +83,25 @@ def test_engine_strategy_dispatches_plugin_command() -> None:
         assert isinstance(result, MultiBlockResult)
         assert any(isinstance(block, StatusResult) and block.message == "Diffusion Models" for block in result.blocks)
         assert any(isinstance(block, TextBlockResult) and "flux.1-dev" in block.text for block in result.blocks)
+    finally:
+        server.shutdown()
+
+
+def test_engine_strategy_dispatches_namespaced_plugin_command() -> None:
+    server, base_url = _start_server()
+    try:
+        strategy = AgentXBrowserStrategy(
+            browser=_FakeBrowserAdapter(),
+            plugin_registry=_plugin_registry(base_url),
+        )
+        state = AgentState()
+        command = strategy.parse_command("@diffusion.models")
+
+        assert command.kind == "plugin_command"
+        result = strategy.execute_command(command, state)
+
+        assert isinstance(result, MultiBlockResult)
+        assert any(isinstance(block, StatusResult) and block.message == "Diffusion Models" for block in result.blocks)
     finally:
         server.shutdown()
 
@@ -179,6 +198,145 @@ def test_engine_strategy_dispatches_core_shell_plugin_command(tmp_path: Path) ->
     assert any(isinstance(block, StatusResult) and block.message == "Directory Listing" for block in result.blocks)
 
 
+def test_engine_strategy_supports_namespaced_web_commands() -> None:
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter())
+    state = AgentState()
+
+    command = strategy.parse_command("@web.goto https://example.com")
+    result = strategy.execute_command(command, state)
+
+    assert command.kind == "browser_command"
+    assert command.command == "goto"
+    assert isinstance(result, PageSummaryResult)
+    assert result.prefix == "Navigated"
+
+
+def test_engine_strategy_rejects_legacy_web_alias_by_default() -> None:
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter())
+    try:
+        strategy.parse_command("@goto https://example.com")
+    except ValueError as exc:
+        assert "@web.goto https://example.com" in str(exc)
+        assert "were removed" in str(exc)
+    else:
+        raise AssertionError("Expected legacy browser alias to be rejected by default")
+
+
+def test_engine_help_mentions_deprecated_browser_aliases() -> None:
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter())
+
+    result = strategy.help_text()
+
+    if isinstance(result, MultiBlockResult):
+        rendered_sections = [block for block in result.blocks if isinstance(block, (TextBlockResult, SectionedListResult))]
+        joined = "\n".join(
+            block.text if isinstance(block, TextBlockResult) else "\n".join(block.items)
+            for block in rendered_sections
+        )
+    else:
+        assert isinstance(result, TextBlockResult)
+        joined = result.text
+    assert "Aliases legados removidos" in joined
+    assert "@goto <url> -> use @web.goto <url>" in joined
+
+
+def test_engine_strategy_can_focus_web_and_resolve_implicit_commands() -> None:
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter())
+    state = AgentState()
+
+    focus_result = strategy.execute_command(strategy.parse_command("@focus web"), state)
+    implicit = strategy.resolve_implicit_command("goto https://example.com", state)
+
+    assert isinstance(focus_result, StatusResult)
+    assert focus_result.message == "Focus set: web"
+    assert implicit is not None
+    assert implicit.kind == "browser_command"
+    assert implicit.command == "goto"
+    assert "goto https://example.com" in strategy.prompt_profile.suggestions
+
+
+def test_engine_strategy_applies_mode_research() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=[])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    state = AgentState()
+
+    result = strategy.execute_command(strategy.parse_command("@mode research"), state)
+
+    assert isinstance(result, StatusResult)
+    assert result.message == "Mode `research` enabled: web, shell"
+    assert state.focus.active_namespaces == ["web", "shell"]
+    assert state.focus.mode_name == "research"
+
+
+def test_engine_strategy_can_focus_shell_and_resolve_implicit_plugin_commands(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=[])
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    strategy.execute_command(strategy.parse_command("@focus shell"), runtime.state)
+    implicit = strategy.resolve_implicit_command("ls", runtime.state)
+    result = strategy.execute_command(implicit, runtime.state) if implicit is not None else None
+
+    assert implicit is not None
+    assert implicit.kind == "plugin_command"
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Directory Listing" for block in result.blocks)
+    assert "ls" in strategy.prompt_profile.suggestions
+
+
+def test_engine_strategy_prioritizes_focused_plugins_for_natural_language() -> None:
+    calls: list[str] = []
+
+    class _Plugin:
+        def __init__(self, namespace: str, response: str) -> None:
+            self._namespace = namespace
+            self._response = response
+
+        def namespace(self) -> str:
+            return self._namespace
+
+        def focus_commands(self) -> list[str]:
+            return []
+
+        def handle_natural_language(self, text: str, runtime: object):
+            calls.append(self._namespace)
+            return None if self._response == "none" else type("R", (), {"status": "ok", "title": self._response, "body": self._response, "data": {}})()
+
+    webish = LoadedPlugin(
+        manifest=type("M", (), {"id": "first"})(),
+        instance=_Plugin("shell", "none"),
+        root_path=Path("."),
+    )
+    focused = LoadedPlugin(
+        manifest=type("M", (), {"id": "second"})(),
+        instance=_Plugin("diffusion", "focused"),
+        root_path=Path("."),
+    )
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=PluginRegistry(discovered_plugins=[webish, focused], active_plugins=[webish, focused]),
+    )
+    state = AgentState()
+    state.focus.active_namespaces = ["diffusion"]
+
+    result = strategy._handle_plugin_natural_language("gere uma imagem", state)
+
+    assert result is not None
+    assert calls == ["diffusion"]
+
+
 def test_engine_strategy_lists_plugins(tmp_path: Path) -> None:
     config_path = tmp_path / "agentx_cli.toml"
     config_path.write_text(
@@ -211,7 +369,7 @@ def test_engine_strategy_lists_plugins(tmp_path: Path) -> None:
     assert isinstance(result, MultiBlockResult)
     assert any(isinstance(block, StatusResult) and block.message == "Plugins" for block in result.blocks)
     assert any(
-        isinstance(block, SectionedListResult) and any("core_shell: active, default-on" in item for item in block.items)
+        isinstance(block, SectionedListResult) and any("core_shell [shell]: active, default-on" in item for item in block.items)
         for block in result.blocks
     )
 

@@ -65,6 +65,19 @@ class EngineSessionRuntime:
                         self._print_error(str(exc))
                     continue
 
+                try:
+                    implicit_command = self.strategy.resolve_implicit_command(user_input, self.state)
+                except (RuntimeError, ValueError) as exc:
+                    self._print_error(str(exc))
+                    continue
+                if implicit_command is not None:
+                    try:
+                        output = self.strategy.execute_command(command=implicit_command, state=self.state)
+                        self._print_output(output)
+                    except (RuntimeError, ValueError) as exc:
+                        self._print_error(str(exc))
+                    continue
+
                 response, self.state = self.strategy.run_natural_language(text=user_input, state=self.state)
                 self._print_output(response)
         finally:

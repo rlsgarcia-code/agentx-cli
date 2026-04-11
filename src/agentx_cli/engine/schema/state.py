@@ -35,12 +35,18 @@ class SettingsState(BaseModel):
     )
 
 
+class FocusState(BaseModel):
+    active_namespaces: list[str] = Field(default_factory=list)
+    mode_name: str | None = None
+
+
 class AgentState(BaseModel):
     conversation: ConversationState = Field(default_factory=ConversationState)
     browser: BrowserState = Field(default_factory=BrowserState)
     task: TaskState = Field(default_factory=TaskState)
     generate: GenerateState = Field(default_factory=GenerateState)
     settings: SettingsState = Field(default_factory=SettingsState)
+    focus: FocusState = Field(default_factory=FocusState)
     recording: RecordingState = Field(default_factory=RecordingState)
     intent: "AgentIntent | None" = None
     pending_tool_name: str | None = None
