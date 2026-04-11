@@ -1,0 +1,9 @@
+{
+  "id": "apple_graph",
+  "name": "Apple Graph Plugin",
+  "version": "0.1.0",
+  "description": "Service-backed plugin for a local Apple Graph API.",
+  "strategy_targets": ["agentx"],
+  "enabled_by_default": false,
+  "entrypoint": "plugin.py"
+}

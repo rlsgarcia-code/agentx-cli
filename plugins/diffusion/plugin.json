@@ -1,0 +1,9 @@
+{
+  "id": "diffusion",
+  "name": "Diffusion Plugin",
+  "version": "0.1.0",
+  "description": "Thin HTTP plugin for the unified_diffusion API.",
+  "strategy_targets": ["agentx"],
+  "enabled_by_default": false,
+  "entrypoint": "plugin.py"
+}

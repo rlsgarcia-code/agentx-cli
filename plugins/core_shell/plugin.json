@@ -1,0 +1,9 @@
+{
+  "id": "core_shell",
+  "name": "Core Shell Plugin",
+  "version": "0.1.0",
+  "description": "Read-only shell inspection plugin for macOS-oriented local workflows.",
+  "strategy_targets": ["agentx"],
+  "enabled_by_default": true,
+  "entrypoint": "plugin.py"
+}
