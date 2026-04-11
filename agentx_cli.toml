@@ -1,6 +1,9 @@
 [plugins]
 enabled = ["diffusion"]
 
+[workspace]
+sandbox_root = "."
+
 [plugins.core_shell]
 max_output_chars = 4000
 

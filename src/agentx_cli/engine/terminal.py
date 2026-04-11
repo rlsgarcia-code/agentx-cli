@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 from pathlib import Path
+from typing import Callable
 
 from agentx_cli.engine.runtime.strategy import AgentXPromptProfile
 from agentx_cli.engine.shell.prompt import prompt_markup, style_input_line, toolbar_markup
@@ -12,13 +13,29 @@ HISTORY_PATH = Path.home() / ".langgraph_web_cli_history"
 
 class TerminalInput:
     def __init__(self, profile: AgentXPromptProfile) -> None:
-        self._impl = self._build_impl(profile)
+        self._working_directory_provider: Callable[[], Path] = Path.cwd
+        self._sandbox_root_provider: Callable[[], Path] = Path.cwd
+        self._impl = self._build_impl(
+            profile,
+            lambda: self._working_directory_provider(),
+            lambda: self._sandbox_root_provider(),
+        )
 
     def prompt(self) -> str:
         return self._impl.prompt()
 
+    def set_working_directory_provider(self, provider: Callable[[], Path]) -> None:
+        self._working_directory_provider = provider
+
+    def set_sandbox_root_provider(self, provider: Callable[[], Path]) -> None:
+        self._sandbox_root_provider = provider
+
     @staticmethod
-    def _build_impl(profile: AgentXPromptProfile) -> "_PromptImplProtocol":
+    def _build_impl(
+        profile: AgentXPromptProfile,
+        working_directory_provider: Callable[[], Path],
+        sandbox_root_provider: Callable[[], Path],
+    ) -> "_PromptImplProtocol":
         try:
             from prompt_toolkit.formatted_text import HTML
             from prompt_toolkit import PromptSession
@@ -34,7 +51,24 @@ class TerminalInput:
 
         class CommandCompleter(Completer):
             def get_completions(self, document, complete_event):
-                text = document.text_before_cursor.lstrip()
+                text = document.text_before_cursor
+                slash_candidate = _slash_completion_context(
+                    text,
+                    working_directory_provider(),
+                    sandbox_root_provider(),
+                )
+                if slash_candidate is not None:
+                    start_position, suggestions = slash_candidate
+                    for suggestion, metadata in suggestions:
+                        yield Completion(
+                            suggestion,
+                            start_position=start_position,
+                            display=suggestion,
+                            display_meta=metadata,
+                        )
+                    return
+
+                text = text.lstrip()
                 lowered = text.lower()
                 for suggestion in profile.suggestions:
                     if suggestion.lower().startswith(lowered):
@@ -106,6 +140,13 @@ class _ReadlinePrompt:
 
     def _complete(self, text: str, state: int) -> str | None:
         buffer = self._readline.get_line_buffer() if self._readline else text
+        slash_candidate = _slash_completion_context(buffer, Path.cwd(), Path.cwd())
+        if slash_candidate is not None:
+            _start_position, suggestions = slash_candidate
+            matches = [item for item, _meta in suggestions]
+            if state < len(matches):
+                return matches[state]
+            return None
         matches = [item for item in profile.suggestions if item.lower().startswith(buffer.lower())]
         if state < len(matches):
             return matches[state]
@@ -123,3 +164,62 @@ class _ReadlinePrompt:
 class _PromptImplProtocol:
     def prompt(self) -> str:
         raise NotImplementedError
+
+
+def _slash_completion_context(text_before_cursor: str, cwd: Path, sandbox_root: Path) -> tuple[int, list[tuple[str, str]]] | None:
+    token_start = _slash_token_start(text_before_cursor)
+    if token_start is None:
+        return None
+    token = text_before_cursor[token_start:]
+    suggestions = _slash_suggestions(token, cwd, sandbox_root)
+    if not suggestions:
+        return None
+    return -len(token), suggestions
+
+
+def _slash_token_start(text_before_cursor: str) -> int | None:
+    if not text_before_cursor:
+        return None
+    last_space = max(text_before_cursor.rfind(" "), text_before_cursor.rfind("\t"), text_before_cursor.rfind("\n"))
+    token = text_before_cursor[last_space + 1 :]
+    if token.startswith("/"):
+        return last_space + 1
+    return None
+
+
+def _slash_suggestions(token: str, cwd: Path, sandbox_root: Path) -> list[tuple[str, str]]:
+    base_dir, partial, prefix = _resolve_completion_directory(token, cwd, sandbox_root)
+    if not base_dir.exists() or not base_dir.is_dir():
+        return []
+    suggestions: list[tuple[str, str]] = []
+    for child in sorted(base_dir.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower())):
+        name = child.name + ("/" if child.is_dir() else "")
+        if partial and not name.lower().startswith(partial.lower()):
+            continue
+        suggestions.append((prefix + name, "dir" if child.is_dir() else "file"))
+    return suggestions
+
+
+def _resolve_completion_directory(token: str, cwd: Path, sandbox_root: Path) -> tuple[Path, str, str]:
+    if token == "/":
+        return sandbox_root.resolve(), "", "/"
+
+    raw = token[1:] if token.startswith("/") else token
+    if "/" in raw:
+        parent_part, partial = raw.rsplit("/", 1)
+        base_dir = _bounded_completion_path(sandbox_root / parent_part, sandbox_root) if token.startswith("/") else _bounded_completion_path(cwd / parent_part, sandbox_root)
+        prefix = "/" + parent_part.strip("/") + "/"
+        return base_dir, partial, prefix
+
+    if token.startswith("/"):
+        return sandbox_root.resolve(), raw, "/"
+    return cwd.resolve(), raw, "/"
+
+
+def _bounded_completion_path(candidate: Path, sandbox_root: Path) -> Path:
+    resolved = candidate.expanduser().resolve()
+    try:
+        resolved.relative_to(sandbox_root.resolve())
+        return resolved
+    except ValueError:
+        return sandbox_root.resolve()

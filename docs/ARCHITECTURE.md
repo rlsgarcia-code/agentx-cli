@@ -126,6 +126,33 @@ Capacidades tratadas como basais pela engine:
 
 `core_shell` continua removível por opt-out via `@plugins disable core_shell`, mas faz parte do baseline do produto.
 
+### Slash File Surface
+
+O `/` não é plugin. É parte do funcionamento core da engine.
+
+Comportamento atual:
+
+- completion inline no prompt para arquivos e diretórios
+- suporte a referências embutidas em texto, como `resuma /README.md`
+- fallback navigator pós-Enter para navegação e seleção por índice
+- attachment de arquivo ao contexto como `[file:... Ntokens]`
+
+### Sandbox Root
+
+O slash usa um root lógico de sandbox.
+
+Fontes de configuração:
+
+- `workspace.sandbox_root` em `agentx_cli.toml`
+- `AGENTX_CLI_SANDBOX_DIR`
+- `SANDBOX_DIR`
+- `.env` na raiz do projeto
+
+Regra:
+
+- `/` deve partir do sandbox configurado
+- a navegação não deve escapar desse root
+
 ## NL Routing
 
 O runtime da engine usa:

@@ -23,6 +23,9 @@ def toolbar_markup(text: str, profile: AgentXPromptProfile) -> str:
     if tip:
         return f"<b>{escape_markup(command_key)}</b>  {escape_markup(tip)}"
 
+    if command_key.startswith("/"):
+        return "Slash paths browse files. Use Tab to navigate completions or Enter to open/attach."
+
     if not stripped.startswith("@"):
         return "Natural language is allowed. The agent will infer navigation or page interaction."
 
@@ -43,6 +46,13 @@ def style_input_line(line: str) -> list[tuple[str, str]]:
             while end < length and not line[end].isspace():
                 end += 1
             fragments.append(("class:command", line[idx:end]))
+            idx = end
+            continue
+        if char == "/":
+            end = idx + 1
+            while end < length and not line[end].isspace():
+                end += 1
+            fragments.append(("class:url", line[idx:end]))
             idx = end
             continue
         if char in {'"', "'"}:

@@ -40,6 +40,12 @@ class FocusState(BaseModel):
     mode_name: str | None = None
 
 
+class SlashNavigatorState(BaseModel):
+    active: bool = False
+    current_path: str | None = None
+    entries: list[str] = Field(default_factory=list)
+
+
 class AgentState(BaseModel):
     conversation: ConversationState = Field(default_factory=ConversationState)
     browser: BrowserState = Field(default_factory=BrowserState)
@@ -47,6 +53,7 @@ class AgentState(BaseModel):
     generate: GenerateState = Field(default_factory=GenerateState)
     settings: SettingsState = Field(default_factory=SettingsState)
     focus: FocusState = Field(default_factory=FocusState)
+    slash_navigator: SlashNavigatorState = Field(default_factory=SlashNavigatorState)
     recording: RecordingState = Field(default_factory=RecordingState)
     intent: "AgentIntent | None" = None
     pending_tool_name: str | None = None

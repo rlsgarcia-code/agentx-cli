@@ -6,6 +6,7 @@ from typing import Any
 from agentx_cli.config import load_file_config
 from agentx_cli.engine.runtime.session import EngineSessionRuntime
 from agentx_cli.engine.browser_strategy.agentx_browser_strategy import AgentXBrowserStrategy
+from agentx_cli.engine.task_strategy.agentx_task_strategy import AgentXTaskStrategy
 from agentx_cli.engine.schemas import AgentState
 from agentx_cli.engine.shell.results import MultiBlockResult, PageSummaryResult, SectionedListResult, StatusResult, TextBlockResult
 from agentx_cli.engine.shell.renderer import TerminalRenderer
@@ -146,6 +147,98 @@ def test_engine_runtime_supports_slash_file_attachment(tmp_path: Path) -> None:
     text_blocks = [block for block in result.blocks if isinstance(block, TextBlockResult)]
     assert any("[file:note.md 3tokens]" in block.text for block in text_blocks)
     assert runtime.state.conversation.last_user_message == "[file:note.md 3tokens]"
+
+
+def test_engine_runtime_supports_basal_slash_directory_listing_in_tasks_strategy(tmp_path: Path) -> None:
+    (tmp_path / "alpha.txt").write_text("alpha")
+    (tmp_path / "beta").mkdir()
+
+    strategy = AgentXTaskStrategy()
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    result = runtime._handle_basal_path_input("/")
+
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Slash Navigator" for block in result.blocks)
+    assert any(
+        isinstance(block, SectionedListResult)
+        and any("alpha.txt" in item for item in block.items)
+        and any("beta/" in item for item in block.items)
+        for block in result.blocks
+    )
+    assert runtime.state.slash_navigator.active is True
+
+
+def test_engine_runtime_slash_root_uses_configured_sandbox_root(tmp_path: Path) -> None:
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    (sandbox / "inside.txt").write_text("inside")
+    (tmp_path / "outside.txt").write_text("outside")
+    strategy = AgentXTaskStrategy()
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=sandbox,
+        sandbox_root=sandbox,
+    )
+
+    result = runtime._handle_basal_path_input("/")
+
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Slash Navigator" for block in result.blocks)
+    assert any(
+        isinstance(block, SectionedListResult)
+        and any("inside.txt" in item for item in block.items)
+        and all("outside.txt" not in item for item in block.items)
+        for block in result.blocks
+    )
+
+
+def test_engine_runtime_slash_navigator_can_select_file_and_attach(tmp_path: Path) -> None:
+    (tmp_path / "alpha.txt").write_text("alpha beta")
+    strategy = AgentXTaskStrategy()
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    runtime._open_slash_navigator(tmp_path)
+    handled, result = runtime._handle_slash_navigator_input("1")
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "File Attached" for block in result.blocks)
+    assert runtime.state.conversation.last_user_message == "[file:alpha.txt 2tokens]"
+    assert runtime.state.slash_navigator.active is False
+
+
+def test_engine_runtime_slash_navigator_can_enter_directory(tmp_path: Path) -> None:
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder" / "nested.txt").write_text("nested")
+    strategy = AgentXTaskStrategy()
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    runtime._open_slash_navigator(tmp_path)
+    handled, result = runtime._handle_slash_navigator_input("1")
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Slash Navigator" for block in result.blocks)
+    assert runtime.state.slash_navigator.active is True
+    assert runtime.state.slash_navigator.current_path == str((tmp_path / "folder").resolve())
 
 
 def test_engine_runtime_expands_embedded_file_reference_for_agent_input(tmp_path: Path) -> None:

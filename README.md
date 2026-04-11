@@ -9,7 +9,7 @@
 - browser commands agora usam namespace explícito `@web.*`
 - plugins usam namespaces explícitos como `@shell.*`, `@diffusion.*` e `@apple.*`
 - `@focus` e `@mode` permitem reduzir digitação sem poluir o espaço global
-- `/` e `/path` são capacidades basais da engine
+- `/` e `/path` são capacidades basais da engine, com root lógico de sandbox
 - `core_shell` é default-on com opt-out
 - `diffusion` é opt-in e pode ser ativado pelo próprio CLI
 - aliases legados de browser como `@goto` e `@click` foram removidos
@@ -68,6 +68,7 @@ Regras atuais:
 - o espaço global deve permanecer pequeno e estável
 - comandos de domínio não devem vazar para o espaço global
 - foco é o mecanismo oficial para ergonomia sem perder organização
+- `/` usa o sandbox configurado como root lógico, não o `/` do sistema
 
 Migração obrigatória de browser commands:
 
@@ -84,6 +85,54 @@ Migração obrigatória de browser commands:
 - `@title` -> `@web.title`
 
 ## Uso
+
+### Start Rápido
+
+Setup típico:
+
+```bash
+cd /Users/robinsongarcia/projects/agentx-cli
+python3 -m pip install -e .
+python3 -m playwright install chromium
+PYTHONPATH=src python3 -m agentx_cli.cli
+```
+
+Ou com `uv`:
+
+```bash
+cd /Users/robinsongarcia/projects/agentx-cli
+uv sync
+uv run playwright install chromium
+PYTHONPATH=src uv run python -m agentx_cli.cli
+```
+
+Primeiros comandos úteis:
+
+```text
+@help
+@plugins list
+@focus web
+@web.goto https://example.com
+@shell.ls
+/
+```
+
+### Slash Files
+
+O `/` é uma superfície core para arquivos e contexto.
+
+Comportamento:
+
+- digitar `/` e usar `Tab` mostra arquivos e diretórios do sandbox atual
+- `/arquivo.md` referencia/abre um arquivo dentro do sandbox
+- `resuma /README.md` também usa completion inline para paths
+- ao enviar um arquivo selecionado, ele vira bloco `[file:... Ntokens]` no contexto
+
+Resolução de root:
+
+- o root lógico do slash vem de `workspace.sandbox_root` em `agentx_cli.toml`
+- também pode vir de `.env` com `AGENTX_CLI_SANDBOX_DIR` ou `SANDBOX_DIR`
+- o slash navigator não deve escapar desse sandbox
 
 Entry point principal:
 
@@ -109,22 +158,6 @@ A engine usa:
 - `playwright`
 - `pydantic`
 - `prompt_toolkit`
-
-Setup típico:
-
-```bash
-cd /Users/robinsongarcia/projects/agentx-cli
-python3 -m pip install -e .
-python3 -m playwright install chromium
-```
-
-Ou com `uv`:
-
-```bash
-cd /Users/robinsongarcia/projects/agentx-cli
-uv sync
-uv run playwright install chromium
-```
 
 ## Documentação
 

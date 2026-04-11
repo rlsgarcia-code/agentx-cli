@@ -37,6 +37,7 @@ def run_agentx_cli(strategy_name: str | None = None) -> None:
         strategy=strategy,
         terminal=TerminalInput(strategy.prompt_profile),
         renderer=TerminalRenderer(),
+        sandbox_root=config.sandbox_root,
     )
     runtime.run()
 
