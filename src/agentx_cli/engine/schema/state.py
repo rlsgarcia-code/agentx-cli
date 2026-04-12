@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from agentx_cli.engine.schema.browser import BrowserState, InteractiveElement
 from agentx_cli.engine.schema.common import MessageEntry
+from agentx_cli.engine.schema.planning import PlanningState
 from agentx_cli.engine.schema.recording import RecordingState
 
 
@@ -53,6 +54,7 @@ class AgentState(BaseModel):
     generate: GenerateState = Field(default_factory=GenerateState)
     settings: SettingsState = Field(default_factory=SettingsState)
     focus: FocusState = Field(default_factory=FocusState)
+    planning: PlanningState = Field(default_factory=PlanningState)
     slash_navigator: SlashNavigatorState = Field(default_factory=SlashNavigatorState)
     recording: RecordingState = Field(default_factory=RecordingState)
     intent: "AgentIntent | None" = None
@@ -112,3 +114,8 @@ class AgentState(BaseModel):
     def record_agent_message(self, content: str) -> None:
         self.conversation.messages.append(MessageEntry(role="assistant", content=content))
         self.conversation.last_agent_message = content
+
+    def sync_from(self, other: "AgentState") -> None:
+        validated = self.__class__.model_validate(other.model_dump(mode="python"))
+        self.__dict__.clear()
+        self.__dict__.update(validated.__dict__)

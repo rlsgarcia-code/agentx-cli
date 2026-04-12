@@ -1,0 +1,9 @@
+{
+  "id": "server",
+  "name": "Server Plugin",
+  "version": "0.1.0",
+  "description": "Remote Linux server administration plugin with generic server commands and a streaming-focused subpackage.",
+  "strategy_targets": ["agentx"],
+  "enabled_by_default": false,
+  "entrypoint": "plugin.py"
+}

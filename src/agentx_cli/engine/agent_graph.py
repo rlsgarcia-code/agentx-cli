@@ -178,20 +178,23 @@ class AgentXLangGraphAgent:
         }
         try:
             structured = self.model.with_structured_output(AgentIntent)
-            return structured.invoke(
-                [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "system", "content": INTENT_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Conversation:\n{conversation_excerpt or '(empty)'}\n\n"
-                            f"Browser snapshot:\n{browser_snapshot}\n\n"
-                            f"Current user goal:\n{state.conversation.last_user_message or ''}"
-                        ),
-                    },
-                ]
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": INTENT_PROMPT},
+            ]
+            if state.planning.current_system_context:
+                messages.append({"role": "system", "content": state.planning.current_system_context})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Conversation:\n{conversation_excerpt or '(empty)'}\n\n"
+                        f"Browser snapshot:\n{browser_snapshot}\n\n"
+                        f"Current user goal:\n{state.conversation.last_user_message or ''}"
+                    ),
+                }
             )
+            return structured.invoke(messages)
         except Exception:  # noqa: BLE001
             return None
 
@@ -210,20 +213,23 @@ class AgentXLangGraphAgent:
             "error_message": state.task.error_message,
         }
         try:
-            response = self.model.invoke(
-                [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "system", "content": FINAL_RESPONSE_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Conversation:\n{conversation_excerpt or '(empty)'}\n\n"
-                            f"Runtime snapshot:\n{browser_snapshot}\n\n"
-                            f"Respond to the latest user message."
-                        ),
-                    },
-                ]
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": FINAL_RESPONSE_PROMPT},
+            ]
+            if state.planning.current_system_context:
+                messages.append({"role": "system", "content": state.planning.current_system_context})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Conversation:\n{conversation_excerpt or '(empty)'}\n\n"
+                        f"Runtime snapshot:\n{browser_snapshot}\n\n"
+                        f"Respond to the latest user message."
+                    ),
+                }
             )
+            response = self.model.invoke(messages)
             return getattr(response, "content", None)
         except Exception:  # noqa: BLE001
             return None

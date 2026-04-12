@@ -53,3 +53,4 @@ class PluginExecutionRequest:
     raw_input: str
     command_name: str
     args: list[str] = field(default_factory=list)
+    namespace: str | None = None

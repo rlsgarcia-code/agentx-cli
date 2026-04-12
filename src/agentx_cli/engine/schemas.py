@@ -13,6 +13,7 @@ from agentx_cli.engine.schema.browser import (
 )
 from agentx_cli.engine.schema.commands import ParsedCommand
 from agentx_cli.engine.schema.common import FinalAnswer, MessageEntry
+from agentx_cli.engine.schema.planning import PlanningState
 from agentx_cli.engine.schema.recording import ProceduralStep, RecordingRawEvent, RecordingState, SkillDefinition
 from agentx_cli.engine.schema.state import AgentState, ConversationState, FocusState, GenerateState, SettingsState, SlashNavigatorState, TaskState
 

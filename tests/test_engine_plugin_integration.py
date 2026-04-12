@@ -12,6 +12,7 @@ from agentx_cli.engine.shell.results import MultiBlockResult, PageSummaryResult,
 from agentx_cli.engine.shell.renderer import TerminalRenderer
 from agentx_cli.engine.terminal import TerminalInput
 from agentx_plugin_sdk.loader import LoadedPlugin, PluginLoader, PluginRegistry
+from agentx_plugin_sdk.models import PluginRenderResult
 from tests.test_diffusion_plugin import _start_server
 
 
@@ -269,6 +270,298 @@ def test_engine_runtime_expands_embedded_file_reference_for_agent_input(tmp_path
     assert captured["user_input"] == "resuma [file:guide.md 4tokens] para mim"
 
 
+def test_engine_strategy_surfaces_next_step_suggestion_for_natural_language(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    strategy.execute_command(strategy.parse_command("@focus streaming"), runtime.state)
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+
+    result, _ = strategy.run_natural_language("publique a nova versão", runtime.state)
+
+    assert isinstance(result, MultiBlockResult)
+    suggestion_blocks = [
+        block
+        for block in result.blocks
+        if isinstance(block, SectionedListResult) and block.heading == "Próximo passo sugerido:"
+    ]
+    assert suggestion_blocks
+    assert any(
+        any(item.startswith("use: @streaming.publish") for item in block.items)
+        for block in suggestion_blocks
+    )
+
+
+def test_engine_strategy_supports_next_and_plan_feedback_controls(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.planning.last_candidate_actions = [
+        {
+            "summary": "Verificar saude do streaming",
+            "command_preview": "@streaming.health",
+            "value": 3.0,
+        },
+        {
+            "summary": "Inspecionar runtime do streaming",
+            "command_preview": "@streaming.runtime",
+            "value": 2.5,
+        },
+    ]
+    runtime.state.planning.last_suggested_action_id = "streaming:streaming-overview"
+    runtime.state.planning.last_suggested_command_preview = "@streaming.health"
+    runtime.state.planning.last_planning_event_id = "plan-1"
+    runtime.state.planning.last_execution_event_id = "exec-1"
+
+    handled, next_result = strategy.handle_session_input("@next 2", runtime.state)
+    assert handled is True
+    assert isinstance(next_result, MultiBlockResult)
+    assert any(isinstance(block, SectionedListResult) and block.heading == "Sugestões:" for block in next_result.blocks)
+
+    handled, feedback_result = strategy.handle_session_input("@plan accept", runtime.state)
+    assert handled is True
+    assert isinstance(feedback_result, StatusResult)
+    assert feedback_result.message == "Plano aceito."
+    assert runtime.state.planning.last_feedback_event_id is not None
+
+
+def test_engine_strategy_supports_plan_stats(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.focus.active_namespaces = ["streaming"]
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+    strategy.run_natural_language("publique a nova versao", runtime.state)
+    strategy.handle_session_input("@plan accept", runtime.state)
+
+    handled, result = strategy.handle_session_input("@plan stats", runtime.state)
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    headings = [block.heading for block in result.blocks if isinstance(block, SectionedListResult)]
+    assert "Resumo:" in headings
+    assert "Buckets:" in headings
+    assert "Feedback:" in headings
+
+
+def test_engine_strategy_supports_plan_export(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.focus.active_namespaces = ["streaming"]
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+    strategy.run_natural_language("publique a nova versao", runtime.state)
+    strategy.handle_session_input("@plan accept", runtime.state)
+
+    handled, result = strategy.handle_session_input("@plan export planner_export.jsonl diverse 10", runtime.state)
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    export_file = tmp_path / "planner_export.jsonl"
+    assert export_file.exists()
+    assert any(isinstance(block, StatusResult) and block.message == "Planner Export" for block in result.blocks)
+
+
+def test_engine_strategy_supports_plan_curate(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.focus.active_namespaces = ["streaming"]
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+    strategy.run_natural_language("publique a nova versao", runtime.state)
+    strategy.handle_session_input("@plan accept", runtime.state)
+
+    handled, result = strategy.handle_session_input("@plan curate planner_datasets diverse 16", runtime.state)
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    dataset_root = tmp_path / "planner_datasets"
+    manifests = list(dataset_root.glob("*/manifest.json"))
+    datasets = list(dataset_root.glob("*/train.jsonl"))
+    assert manifests
+    assert datasets
+    assert any(isinstance(block, StatusResult) and block.message == "Planner Dataset Bundle" for block in result.blocks)
+
+
+def test_engine_strategy_supports_plan_build(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.focus.active_namespaces = ["streaming"]
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+    strategy.run_natural_language("publique a nova versao", runtime.state)
+    strategy.handle_session_input("@plan accept", runtime.state)
+    strategy.handle_session_input("@plan curate planner_bundles diverse 16", runtime.state)
+
+    handled, result = strategy.handle_session_input(
+        "@plan build planner_bundles planner_training diverse ratio 0.5 latest 1",
+        runtime.state,
+    )
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    training_root = tmp_path / "planner_training"
+    manifests = list(training_root.glob("*/manifest.json"))
+    train_sets = list(training_root.glob("*/train.jsonl"))
+    validation_sets = list(training_root.glob("*/validation.jsonl"))
+    assert manifests
+    assert train_sets
+    assert validation_sets
+    assert any(isinstance(block, StatusResult) and block.message == "Planner Training Corpus" for block in result.blocks)
+
+
+def test_engine_strategy_supports_plan_format(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    runtime.state.focus.active_namespaces = ["streaming"]
+
+    class _AgentStub:
+        def run_turn(self, user_input: str, state: AgentState):
+            state.record_user_message(user_input)
+            state.record_agent_message("stub")
+            state.final_response = "stub"
+            return TextBlockResult(text="stub"), state
+
+    strategy._agent = _AgentStub()
+    strategy.run_natural_language("publique a nova versao", runtime.state)
+    strategy.handle_session_input("@plan accept", runtime.state)
+    strategy.handle_session_input("@plan curate planner_bundles diverse 16", runtime.state)
+    strategy.handle_session_input("@plan build planner_bundles planner_training diverse ratio 0.5 latest 1", runtime.state)
+
+    handled, result = strategy.handle_session_input(
+        "@plan format planner_training planner_targets next_step accept_reject action_ranking",
+        runtime.state,
+    )
+
+    assert handled is True
+    assert isinstance(result, MultiBlockResult)
+    targets_root = tmp_path / "planner_targets"
+    manifests = list(targets_root.glob("*/manifest.json"))
+    assert manifests
+    assert list(targets_root.glob("*/next_step_train.jsonl"))
+    assert list(targets_root.glob("*/accept_reject_train.jsonl"))
+    assert list(targets_root.glob("*/action_ranking_train.jsonl"))
+    assert any(isinstance(block, StatusResult) and block.message == "Planner Training Targets" for block in result.blocks)
+
+
 def test_engine_strategy_dispatches_core_shell_plugin_command(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
     loader = PluginLoader(plugin_root=project_root / "plugins")
@@ -387,6 +680,149 @@ def test_engine_strategy_can_focus_shell_and_resolve_implicit_plugin_commands(tm
     assert isinstance(result, MultiBlockResult)
     assert any(isinstance(block, StatusResult) and block.message == "Directory Listing" for block in result.blocks)
     assert "ls" in strategy.prompt_profile.suggestions
+
+
+def test_engine_strategy_dispatches_server_streaming_subpackage_command() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    captured: dict[str, object] = {}
+
+    plugin = next(plugin.instance for plugin in registry.active_plugins if plugin.manifest.id == "server")
+
+    def fake_execute(request, runtime):
+        captured["request"] = request
+        return PluginRenderResult(status="ok", title="Streaming Diagnose", body="done", data={})
+
+    setattr(plugin, "execute_command", fake_execute)
+    command = strategy.parse_command("@server.streaming.diagnose --lines 40")
+    result = strategy.execute_command(command, AgentState())
+
+    assert command.kind == "plugin_command"
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Streaming Diagnose" for block in result.blocks)
+    request = captured["request"]
+    assert request.args == ["streaming.diagnose", "--lines", "40"]
+    assert request.namespace == "server"
+
+
+def test_engine_strategy_can_focus_streaming_and_resolve_implicit_commands(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    captured: dict[str, object] = {}
+
+    plugin = next(plugin.instance for plugin in registry.active_plugins if plugin.manifest.id == "server")
+
+    def fake_execute(request, runtime):
+        captured["request"] = request
+        return PluginRenderResult(status="ok", title="Streaming Status", body="ok", data={})
+
+    setattr(plugin, "execute_command", fake_execute)
+    focus_result = strategy.execute_command(strategy.parse_command("@focus streaming"), runtime.state)
+    implicit = strategy.resolve_implicit_command("status", runtime.state)
+    result = strategy.execute_command(implicit, runtime.state) if implicit is not None else None
+
+    assert isinstance(focus_result, StatusResult)
+    assert focus_result.message == "Focus set: streaming"
+    assert implicit is not None
+    assert implicit.kind == "plugin_command"
+    assert isinstance(result, MultiBlockResult)
+    assert any(isinstance(block, StatusResult) and block.message == "Streaming Status" for block in result.blocks)
+    request = captured["request"]
+    assert request.namespace == "streaming"
+    assert request.args == ["status"]
+    assert "status" in strategy.prompt_profile.suggestions
+
+
+def test_engine_strategy_includes_plugin_prompt_tips_for_namespaced_commands() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+
+    strategy._refresh_skill_suggestions()
+    strategy._refresh_prompt_tips()
+
+    assert strategy.prompt_profile.tips["@server.overview"] == "Resume o estado operacional do host: saude, rede e servicos criticos."
+    assert strategy.prompt_profile.tips["@server.streaming.health"] == "Checa systemd, compose e um endpoint HTTP de health se configurado."
+    assert strategy.prompt_profile.tips["@linux.net.summary"] == "Mostra interfaces principais, rotas e DNS efetivo do host."
+
+
+def test_engine_strategy_includes_plugin_prompt_tips_for_focused_commands(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    strategy.execute_command(strategy.parse_command("@focus streaming"), runtime.state)
+
+    assert strategy.prompt_profile.tips["health"] == "Checa systemd, compose e um endpoint HTTP de health se configurado."
+
+
+def test_engine_strategy_includes_plugin_prompt_tips_for_linux_focus(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    strategy.execute_command(strategy.parse_command("@focus linux"), runtime.state)
+
+    assert strategy.prompt_profile.tips["net-summary"] == "Mostra interfaces principais, rotas e DNS efetivo do host."
+
+
+def test_engine_strategy_handles_round_override_use_command(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+    strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter(), plugin_registry=registry)
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+
+    captured: dict[str, object] = {}
+
+    def fake_run_natural_language(text: str, state: AgentState):
+        captured["text"] = text
+        captured["override"] = state.planning.round_override_namespace
+        next_state = AgentState.model_validate(state.model_dump(mode="python"))
+        next_state.planning.last_intent_inference = f"intent:{text}"
+        return TextBlockResult(text="ok"), next_state
+
+    setattr(strategy, "run_natural_language", fake_run_natural_language)
+
+    handled, result = strategy.handle_session_input("@use streaming compare com o remoto", runtime.state)
+
+    assert handled is True
+    assert isinstance(result, TextBlockResult)
+    assert result.text == "ok"
+    assert captured["text"] == "compare com o remoto"
+    assert captured["override"] == "streaming"
+    assert runtime.state.planning.round_override_namespace is None
+    assert runtime.state.planning.last_intent_inference == "intent:compare com o remoto"
 
 
 def test_engine_strategy_prioritizes_focused_plugins_for_natural_language() -> None:
@@ -521,3 +957,50 @@ def test_engine_strategy_can_disable_default_plugin_via_plugins_command(tmp_path
     assert result.message == "Plugin `core_shell` disabled."
     assert "core_shell" in updated["plugins"]["disabled"]
     assert {plugin.manifest.id for plugin in strategy.plugin_registry.active_plugins} == set()
+
+
+def test_plugin_activation_preserves_nested_plugin_config(tmp_path: Path) -> None:
+    config_path = tmp_path / "agentx_cli.toml"
+    config_path.write_text(
+        "\n".join(
+            [
+                "[plugins]",
+                "enabled = []",
+                "",
+                "[plugins.server]",
+                'user = "alien"',
+                'hosts = ["192.168.0.110", "10.10.10.2", "169.254.54.16"]',
+                "",
+                "[plugins.server.network]",
+                'wifi_hint_ip = "192.168.0.110"',
+                'ethernet_hint_ip = "10.10.10.2"',
+                'thunderbolt_hint_ip = "169.254.54.16"',
+                "",
+                "[plugins.server.streaming]",
+                'service = "robflix"',
+                'remote_path = "/opt/apps/robflix"',
+                'local_path = "/tmp/robflix"',
+                'data_root = "/srv/robflix"',
+                "",
+            ]
+        )
+    )
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=[])
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+        project_root=project_root,
+        config_path=config_path,
+    )
+
+    result = strategy.execute_command(strategy.parse_command("@plugins enable server"), AgentState())
+    updated = load_file_config(config_path)
+    dumped = config_path.read_text()
+
+    assert isinstance(result, StatusResult)
+    assert result.message == "Plugin `server` enabled."
+    assert "server" in updated["plugins"]["enabled"]
+    assert updated["plugins"]["server"]["streaming"]["service"] == "robflix"
+    assert "[plugins.server.streaming]" in dumped

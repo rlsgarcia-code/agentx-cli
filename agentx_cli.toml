@@ -1,8 +1,5 @@
 [plugins]
-enabled = ["diffusion"]
-
-[workspace]
-sandbox_root = "."
+enabled = ["diffusion", "server"]
 
 [plugins.core_shell]
 max_output_chars = 4000
@@ -15,3 +12,6 @@ token_env = "APPLE_GRAPH_TOKEN"
 base_url = "http://127.0.0.1:8000"
 timeout_seconds = 120
 output_dir = "./outputs/diffusion"
+
+[workspace]
+sandbox_root = "."

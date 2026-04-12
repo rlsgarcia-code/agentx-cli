@@ -100,24 +100,26 @@ def _dump_toml(data: dict[str, Any]) -> str:
     plugins = data.get("plugins", {})
     workspace = data.get("workspace", {})
     if plugins:
-        lines.append("[plugins]")
-        for key in ("enabled", "disabled"):
-            if key in plugins:
-                lines.append(f"{key} = {_dump_toml_value(plugins[key])}")
-        lines.append("")
-        for key, value in plugins.items():
-            if key in {"enabled", "disabled"} or not isinstance(value, dict):
-                continue
-            lines.append(f"[plugins.{key}]")
-            for item_key, item_value in value.items():
-                lines.append(f"{item_key} = {_dump_toml_value(item_value)}")
-            lines.append("")
+        lines.extend(_dump_table("plugins", plugins))
     if workspace:
-        lines.append("[workspace]")
-        for key, value in workspace.items():
-            lines.append(f"{key} = {_dump_toml_value(value)}")
-        lines.append("")
+        lines.extend(_dump_table("workspace", workspace))
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _dump_table(table_name: str, values: dict[str, Any]) -> list[str]:
+    lines = [f"[{table_name}]"]
+    nested_tables: list[tuple[str, dict[str, Any]]] = []
+
+    for key, value in values.items():
+        if isinstance(value, dict):
+            nested_tables.append((f"{table_name}.{key}", value))
+            continue
+        lines.append(f"{key} = {_dump_toml_value(value)}")
+
+    lines.append("")
+    for nested_name, nested_values in nested_tables:
+        lines.extend(_dump_table(nested_name, nested_values))
+    return lines
 
 
 def _dump_toml_value(value: Any) -> str:
