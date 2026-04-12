@@ -532,6 +532,23 @@ class PlanningStore:
             "min_priority": min_priority,
         }
 
+    def clear_planning_buffer(self) -> dict[str, int]:
+        tables = [
+            "replay_buffer",
+            "feedback_events",
+            "execution_events",
+            "planning_turns",
+            "planning_replay_events",
+        ]
+        counts: dict[str, int] = {}
+        with sqlite3.connect(self.db_path) as connection:
+            for table in tables:
+                row = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+                counts[table] = int(row[0] if row else 0)
+            for table in tables:
+                connection.execute(f"DELETE FROM {table}")
+        return counts
+
     @staticmethod
     def _priority_bucket_and_score(
         *,

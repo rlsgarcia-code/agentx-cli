@@ -241,6 +241,60 @@ AGENTX_CLI_STRATEGY=tasks PYTHONPATH=src python3 -m agentx_cli.cli
 
 O bootstrap lê `agentx_cli.toml` na raiz do repositório para ativação/configuração de plugins.
 
+### RL Ops Cockpit
+
+O repositório agora inclui um cockpit web mínimo, mas já operacional, para observar e acionar o pipeline de planning/RL offline.
+
+Start rápido:
+
+```bash
+cd /Users/robinsongarcia/projects/agentx-cli
+PYTHONPATH=src python -m agentx_cli.rl_ops.server --port 8787
+```
+
+Se o projeto estiver instalado em modo editável, o entrypoint também funciona:
+
+```bash
+cd /Users/robinsongarcia/projects/agentx-cli
+agentx-rl-ops --port 8787
+```
+
+Configuração útil:
+
+- `--db-path /caminho/planning.sqlite3`
+- `--scan-roots /tmp,/Users/robinsongarcia/projects/agentx-cli`
+
+O cockpit expõe:
+
+- `Dashboard`
+- `Ingestão`
+- `Replay Buffer`
+- `Planning Runs`
+- `Datasets`
+- `Avaliação`
+- `Admin`
+
+E lê:
+
+- SQLite do planner
+- bundles curados
+- corpora versionados
+- targets formatados
+
+Também executa, via interface web, os jobs principais do pipeline:
+
+- `curate` para gerar bundles
+- `build` para gerar corpora
+- `format` para gerar target datasets
+
+Por padrão, os jobs disparados pelo cockpit escrevem em:
+
+- `/Users/robinsongarcia/projects/agentx-cli/.agentx-rl-ops`
+
+Esse root pode ser alterado por:
+
+- `AGENTX_RL_OPS_ARTIFACT_ROOT=/caminho/desejado`
+
 ## Dependências
 
 A engine usa:

@@ -348,6 +348,9 @@ class PlanningEngine:
     ) -> dict[str, object]:
         return self.formatter.format_corpus(corpus_dir, output_dir, tasks=tasks)
 
+    def clear_planning_buffer(self) -> dict[str, int]:
+        return self.store.clear_planning_buffer()
+
     def _relevant_namespaces(self, state: AgentState, user_input: str, round_override_namespace: str | None) -> list[str]:
         active = self._all_active_namespaces()
         relevant: list[str] = []

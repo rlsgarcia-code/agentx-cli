@@ -23,6 +23,7 @@ dev = [
 
 [project.scripts]
 agentx = "agentx_cli.cli:main"
+agentx-rl-ops = "agentx_cli.rl_ops.server:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RL Ops Cockpit</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">AX</div>
+          <div>
+            <p class="eyebrow">AgentX</p>
+            <h1>RL Ops</h1>
+          </div>
+        </div>
+        <nav class="nav">
+          <button class="nav-link active" data-view="dashboard">Dashboard</button>
+          <button class="nav-link" data-view="ingestion">Ingestão</button>
+          <button class="nav-link" data-view="replay">Replay Buffer</button>
+          <button class="nav-link" data-view="episodes">Episodes</button>
+          <button class="nav-link" data-view="runs">Planning Runs</button>
+          <button class="nav-link" data-view="datasets">Datasets</button>
+          <button class="nav-link" data-view="evaluation">Avaliação</button>
+          <button class="nav-link" data-view="admin">Admin</button>
+        </nav>
+        <div class="sidebar-foot">
+          <p>Minimal cockpit for RL operations, lineage and policy prep.</p>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-group" id="context-strip"></div>
+          <div class="topbar-actions">
+            <button class="quiet-button" id="refresh-button">Refresh</button>
+          </div>
+        </header>
+
+        <div class="workspace">
+          <section class="content" id="content"></section>
+          <aside class="inspector">
+            <div class="inspector-head">
+              <p class="eyebrow">Inspector</p>
+              <h2 id="inspector-title">No selection</h2>
+            </div>
+            <div id="inspector-body" class="inspector-body">
+              <p>Select a transition, run, or dataset artifact to inspect lineage and details.</p>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <template id="empty-state-template">
+      <div class="empty-state">
+        <h3>No data yet</h3>
+        <p>The cockpit is wired to the planner pipeline, but this section has no visible records yet.</p>
+      </div>
+    </template>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
