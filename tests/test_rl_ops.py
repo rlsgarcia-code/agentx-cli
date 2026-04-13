@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 import urllib.parse
@@ -54,6 +55,28 @@ def _populate_artifacts(tmp_path: Path) -> tuple[Path, Path]:
     return db_path, tmp_path
 
 
+def _make_fake_test_runner(tmp_path: Path):
+    runner_path = tmp_path / "fake_test_runner.py"
+    runner_path.write_text(
+        """
+import pathlib
+import sys
+
+junit_path = pathlib.Path(sys.argv[1])
+junit_path.write_text('<testsuite tests="3" failures="1" errors="0" skipped="1" time="0.123"></testsuite>', encoding='utf-8')
+print('fake test runner executed')
+sys.exit(1)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _resolver(*, group: str, keyword: str, junit_path: Path):
+        return [sys.executable, str(runner_path), str(junit_path), group, keyword]
+
+    return _resolver
+
+
 def test_rl_ops_data_service_aggregates_pipeline_state(tmp_path: Path) -> None:
     db_path, scan_root = _populate_artifacts(tmp_path)
     service = RlOpsDataService(db_path=db_path, scan_roots=[scan_root])
@@ -89,6 +112,29 @@ def test_rl_ops_data_service_aggregates_pipeline_state(tmp_path: Path) -> None:
     assert "reward_total" in episode_detail
     assert service.admin()["db_exists"] is True
 
+    test_runs_root = scan_root / "test_runs" / "run_demo"
+    test_runs_root.mkdir(parents=True, exist_ok=True)
+    (test_runs_root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "kind": "test_run",
+                "run_id": "run_demo",
+                "group": "core",
+                "status": "completed",
+                "created_at": "2026-04-12T00:00:00+00:00",
+                "summary": {"tests": 4, "passed": 4, "failures": 0, "errors": 0, "skipped": 0, "duration_s": 0.11},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (test_runs_root / "stdout.log").write_text("ok\\n", encoding="utf-8")
+    tests = service.test_runs(limit=10)
+    assert tests["runs"]
+    assert tests["counts"]["passed"] == 1
+    test_detail = service.test_run_detail("run_demo")
+    assert test_detail is not None
+    assert "log_tail" in test_detail
+
 
 def test_rl_ops_http_server_serves_dashboard_and_static_ui(tmp_path: Path) -> None:
     db_path, scan_root = _populate_artifacts(tmp_path)
@@ -96,7 +142,12 @@ def test_rl_ops_http_server_serves_dashboard_and_static_ui(tmp_path: Path) -> No
     artifact_root = tmp_path / "ops_artifacts"
     artifact_root.mkdir(parents=True, exist_ok=True)
     registry = _load_registry()
-    job_manager = RlOpsJobManager(PlanningEngine(plugin_registry=registry, db_path=db_path), artifact_root)
+    job_manager = RlOpsJobManager(
+        PlanningEngine(plugin_registry=registry, db_path=db_path),
+        artifact_root,
+        project_root=Path(__file__).resolve().parents[1],
+        test_command_resolver=_make_fake_test_runner(tmp_path),
+    )
     handler = partial(
         RlOpsRequestHandler,
         static_root=static_root,
@@ -127,6 +178,7 @@ def test_rl_ops_http_server_serves_dashboard_and_static_ui(tmp_path: Path) -> No
             ).read().decode("utf-8")
         )
         admin = json.loads(urllib.request.urlopen(f"{base}/api/admin").read().decode("utf-8"))
+        tests_before = json.loads(urllib.request.urlopen(f"{base}/api/tests?limit=5").read().decode("utf-8"))
 
         request = urllib.request.Request(
             f"{base}/api/jobs/curate",
@@ -143,6 +195,26 @@ def test_rl_ops_http_server_serves_dashboard_and_static_ui(tmp_path: Path) -> No
             if latest_job["status"] in {"completed", "failed"}:
                 break
             time.sleep(0.05)
+
+        tests_request = urllib.request.Request(
+            f"{base}/api/jobs/tests",
+            data=json.dumps({"group": "core", "keyword": "focus"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        test_job = json.loads(urllib.request.urlopen(tests_request).read().decode("utf-8"))
+        test_job_id = test_job["job_id"]
+        deadline = time.time() + 5
+        latest_test_job = test_job
+        while time.time() < deadline:
+            latest_test_job = json.loads(urllib.request.urlopen(f"{base}/api/jobs/{test_job_id}").read().decode("utf-8"))
+            if latest_test_job["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+        tests_after = json.loads(urllib.request.urlopen(f"{base}/api/tests?limit=5").read().decode("utf-8"))
+        test_run_detail = json.loads(
+            urllib.request.urlopen(f"{base}/api/tests/{test_job_id}").read().decode("utf-8")
+        )
 
         clear_request = urllib.request.Request(
             f"{base}/api/admin/clear-buffer",
@@ -163,7 +235,11 @@ def test_rl_ops_http_server_serves_dashboard_and_static_ui(tmp_path: Path) -> No
         assert run_detail["timeline"]
         assert artifact_detail["manifest"] is not None
         assert admin["db_exists"] is True
+        assert tests_before["counts"]["total"] == 0
         assert latest_job["status"] == "completed"
+        assert latest_test_job["status"] == "failed"
+        assert tests_after["counts"]["total"] == 1
+        assert test_run_detail["summary"]["tests"] == 3
         assert cleared["status"] == "ok"
         assert replay_after_clear["stats"]["total_items"] == 0
         assert ingestion_after_clear["events"] == []

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from agentx_cli.config import load_file_config
+from agentx_cli.engine.agent_graph import AgentXLangGraphAgent
+from agentx_cli.engine.planning import PlanningEngine
 from agentx_cli.engine.runtime.session import EngineSessionRuntime
 from agentx_cli.engine.browser_strategy.agentx_browser_strategy import AgentXBrowserStrategy
 from agentx_cli.engine.task_strategy.agentx_task_strategy import AgentXTaskStrategy
@@ -11,6 +14,7 @@ from agentx_cli.engine.schemas import AgentState
 from agentx_cli.engine.shell.results import MultiBlockResult, PageSummaryResult, SectionedListResult, StatusResult, TextBlockResult
 from agentx_cli.engine.shell.renderer import TerminalRenderer
 from agentx_cli.engine.terminal import TerminalInput
+from agentx_cli.rl_ops.data import RlOpsDataService
 from agentx_plugin_sdk.loader import LoadedPlugin, PluginLoader, PluginRegistry
 from agentx_plugin_sdk.models import PluginRenderResult
 from tests.test_diffusion_plugin import _start_server
@@ -128,6 +132,53 @@ def test_engine_strategy_routes_nl_to_plugin_before_agent() -> None:
         assert "flux.1-dev" in next_state.final_response
     finally:
         server.shutdown()
+
+
+def test_engine_strategy_routes_nl_to_diffusion_without_article() -> None:
+    server, base_url = _start_server()
+    try:
+        strategy = AgentXBrowserStrategy(
+            browser=_FakeBrowserAdapter(),
+            plugin_registry=_plugin_registry(base_url),
+        )
+        state = AgentState()
+        result, next_state = strategy.run_natural_language("gere imagem de um panda", state)
+
+        assert isinstance(result, MultiBlockResult)
+        assert any(isinstance(block, StatusResult) and block.message == "Image Generated" for block in result.blocks)
+        assert next_state.final_response is not None
+        assert "sdxl.base@main" in next_state.final_response
+    finally:
+        server.shutdown()
+
+
+def test_langgraph_agent_answers_capabilities_without_model(monkeypatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    agent = AgentXLangGraphAgent(browser=_FakeBrowserAdapter())
+
+    response, next_state = agent.run_turn("o que vc consegue fazer hoje?", AgentState())
+
+    assert "@web.open" in response
+    assert "@plugins list|enable|disable" in response
+    assert next_state.final_response == response
+
+
+def test_langgraph_agent_extracts_search_query_from_contextual_phrase(monkeypatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    agent = AgentXLangGraphAgent(browser=_FakeBrowserAdapter())
+    state = AgentState()
+    state.browser.browser_open = True
+    state.browser.current_url = "https://www.google.com/"
+    state.browser.current_title = "Google"
+
+    _response, next_state = agent.run_turn(
+        "agora na caixa de pesquisa busque por artigos que falam de autismo na fase adulta",
+        state,
+    )
+
+    assert next_state.last_tool_result is not None
+    assert "artigos+que+falam+de+autismo+na+fase+adulta" in str(next_state.last_tool_result.get("url"))
+    assert "agora+na+caixa+de+pesquisa" not in str(next_state.last_tool_result.get("url"))
 
 
 def test_engine_runtime_supports_slash_file_attachment(tmp_path: Path) -> None:
@@ -584,6 +635,83 @@ def test_engine_strategy_dispatches_core_shell_plugin_command(tmp_path: Path) ->
     assert any(isinstance(block, StatusResult) and block.message == "Directory Listing" for block in result.blocks)
 
 
+def test_engine_strategy_direct_plugin_command_creates_planning_turn(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    strategy.planning = PlanningEngine(plugin_registry=registry, db_path=tmp_path / "planning.sqlite3")
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    plugin = next(plugin.instance for plugin in registry.active_plugins if plugin.manifest.id == "server")
+
+    def fake_execute(request, runtime):
+        return PluginRenderResult(status="ok", title="Streaming Health", body="streaming ok", data={})
+
+    setattr(plugin, "execute_command", fake_execute)
+
+    command = strategy.parse_command("@streaming.health")
+    result = strategy.execute_command(command, runtime.state)
+
+    assert isinstance(result, MultiBlockResult)
+    assert runtime.state.conversation.messages[-2].content == "@streaming.health"
+    assert runtime.state.conversation.messages[-1].content.endswith("streaming ok")
+    assert runtime.state.planning.last_selection_origin == "user_direct"
+
+    detail_service = RlOpsDataService(db_path=strategy.planning.store.db_path)
+    run_detail = detail_service.planning_run_detail(runtime.state.planning.conversation_id)
+    assert run_detail is not None
+    planning_events = [item for item in run_detail["timeline"] if item["event_kind"] == "planning"]
+    assert planning_events
+    chosen_action = json.loads(planning_events[-1]["payload"]["chosen_action"])
+    assert chosen_action["selection_origin"] == "user_direct"
+
+
+def test_engine_strategy_focused_implicit_command_creates_direct_planning_turn(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    loader = PluginLoader(plugin_root=project_root / "plugins")
+    registry = loader.load(enabled_plugin_ids=["server"])
+
+    strategy = AgentXBrowserStrategy(
+        browser=_FakeBrowserAdapter(),
+        plugin_registry=registry,
+    )
+    strategy.planning = PlanningEngine(plugin_registry=registry, db_path=tmp_path / "planning.sqlite3")
+    runtime = EngineSessionRuntime(
+        strategy=strategy,
+        terminal=TerminalInput(strategy.prompt_profile),
+        renderer=TerminalRenderer(),
+        working_directory=tmp_path,
+    )
+    plugin = next(plugin.instance for plugin in registry.active_plugins if plugin.manifest.id == "server")
+
+    def fake_execute(request, runtime):
+        return PluginRenderResult(status="ok", title="Streaming Health", body="streaming ok", data={})
+
+    setattr(plugin, "execute_command", fake_execute)
+
+    strategy.execute_command(strategy.parse_command("@focus streaming"), runtime.state)
+    implicit = strategy.resolve_implicit_command("health", runtime.state)
+    assert implicit is not None
+    strategy.execute_command(implicit, runtime.state)
+
+    assert runtime.state.planning.last_selection_origin == "focused_implicit"
+    service = RlOpsDataService(db_path=strategy.planning.store.db_path)
+    replay = service.replay_buffer(limit=5)
+    assert replay["transitions"]
+    detail = service.replay_transition_detail(replay["transitions"][0]["replay_id"])
+    assert detail is not None
+    assert detail["action_t"]["selection_origin"] == "focused_implicit"
+
+
 def test_engine_strategy_supports_namespaced_web_commands() -> None:
     strategy = AgentXBrowserStrategy(browser=_FakeBrowserAdapter())
     state = AgentState()
@@ -935,6 +1063,8 @@ def test_engine_strategy_can_enable_plugin_via_plugins_command(tmp_path: Path) -
     assert result.message == "Plugin `diffusion` enabled."
     assert "diffusion" in updated["plugins"]["enabled"]
     assert {plugin.manifest.id for plugin in strategy.plugin_registry.active_plugins} == {"core_shell", "diffusion"}
+    assert "@diffusion.health" in strategy.prompt_profile.suggestions
+    assert "@diffusion.models" in strategy.prompt_profile.suggestions
 
 
 def test_engine_strategy_can_disable_default_plugin_via_plugins_command(tmp_path: Path) -> None:

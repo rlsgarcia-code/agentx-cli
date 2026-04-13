@@ -54,3 +54,15 @@ class PluginExecutionRequest:
     command_name: str
     args: list[str] = field(default_factory=list)
     namespace: str | None = None
+
+
+@dataclass(frozen=True)
+class PluginUsageContextRequest:
+    namespace: str
+    intent: str
+    raw_input: str
+    focused_namespaces: list[str] = field(default_factory=list)
+    mode_name: str | None = None
+    relevant_namespaces: list[str] = field(default_factory=list)
+    chosen_action_id: str | None = None
+    candidate_action_ids: list[str] = field(default_factory=list)

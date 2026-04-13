@@ -269,6 +269,8 @@ O cockpit expõe:
 - `Dashboard`
 - `Ingestão`
 - `Replay Buffer`
+- `Episodes`
+- `Tests`
 - `Planning Runs`
 - `Datasets`
 - `Avaliação`
@@ -286,6 +288,7 @@ Também executa, via interface web, os jobs principais do pipeline:
 - `curate` para gerar bundles
 - `build` para gerar corpora
 - `format` para gerar target datasets
+- `tests` para executar a malha de testes por grupos
 
 Por padrão, os jobs disparados pelo cockpit escrevem em:
 
@@ -294,6 +297,34 @@ Por padrão, os jobs disparados pelo cockpit escrevem em:
 Esse root pode ser alterado por:
 
 - `AGENTX_RL_OPS_ARTIFACT_ROOT=/caminho/desejado`
+
+### Test Runner
+
+O repositório agora inclui um runner versionado para a malha de testes:
+
+```bash
+cd /Users/robinsongarcia/projects/agentx-cli
+uv run python scripts/test_matrix.py --group core
+uv run python scripts/test_matrix.py --group plugins
+uv run python scripts/test_matrix.py --group journeys
+uv run python scripts/test_matrix.py --group rl-ops
+```
+
+Grupos disponíveis:
+
+- `core`
+- `plugins`
+- `server-plugin`
+- `diffusion-plugin`
+- `planning`
+- `journeys`
+- `rl-ops`
+- `all`
+
+Filtros úteis:
+
+- `--keyword "focus or use"`
+- `--junitxml /tmp/agentx-tests.xml`
 
 ## Dependências
 

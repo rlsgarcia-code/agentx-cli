@@ -19,6 +19,8 @@ class PlanningState(BaseModel):
     last_suggested_namespace: str | None = None
     last_suggested_step_summary: str | None = None
     last_suggested_command_preview: str | None = None
+    last_selection_origin: str | None = None
+    last_selection_confidence: float | None = None
     last_candidate_actions: list[dict[str, Any]] = Field(default_factory=list)
     last_relevant_namespaces: list[str] = Field(default_factory=list)
     last_history_window_ref: dict[str, int] = Field(default_factory=dict)

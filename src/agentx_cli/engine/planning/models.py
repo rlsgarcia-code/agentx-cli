@@ -39,6 +39,9 @@ class PlanningActionCandidate:
     use_case_id: str = ""
     tags: list[str] = field(default_factory=list)
     guardrails: list[str] = field(default_factory=list)
+    selection_origin: str = "policy"
+    selection_confidence: float | None = None
+    selected_by_user: bool = False
 
 
 @dataclass(frozen=True)

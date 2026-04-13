@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from agentx_cli.engine.schemas import AgentState
 from agentx_plugin_sdk.loader import PluginLoader
 from agentx_plugin_sdk.models import PluginExecutionRequest
 
@@ -38,6 +39,28 @@ def test_server_plugin_routes_streaming_alias_to_systemctl_script() -> None:
     assert result.title == "Streaming Logs"
     assert captured["script_name"] == "server_systemctl.sh"
     assert captured["args"] == ["--lines", "20", "logs", "robflix"]
+
+
+def test_server_plugin_handles_container_natural_language_when_focused() -> None:
+    plugin = _load_server_plugin()
+    captured: dict[str, object] = {}
+
+    def fake_run_script(script_name: str, args: list[str]):
+        captured["script_name"] = script_name
+        captured["args"] = args
+        return subprocess.CompletedProcess(args=["bash"], returncode=0, stdout="compose", stderr="")
+
+    setattr(plugin, "_run_script", fake_run_script)
+    runtime = type("Runtime", (), {"state": AgentState()})()
+    runtime.state.focus.active_namespaces = ["server"]
+
+    result = plugin.handle_natural_language("liste os containers atualmente rodando", runtime)
+
+    assert result is not None
+    assert result.status == "ok"
+    assert result.title == "Streaming Compose"
+    assert captured["script_name"] == "server_streaming_compose_ps.sh"
+    assert captured["args"] == []
 
 
 def test_server_plugin_routes_nested_streaming_command_to_diagnose_script() -> None:

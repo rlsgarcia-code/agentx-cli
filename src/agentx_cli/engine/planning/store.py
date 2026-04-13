@@ -327,6 +327,8 @@ class PlanningStore:
                     ee.reward AS execution_reward,
                     ee.next_state_ref AS execution_next_state_ref,
                     ee.done AS done,
+                    pt.history_window_ref AS planning_history_window_ref,
+                    pt.history_window_snapshot AS planning_history_window_snapshot,
                     pt.candidate_actions AS candidate_actions,
                     pt.chosen_action AS chosen_action,
                     pt.chosen_action_value AS chosen_action_value,
@@ -364,8 +366,8 @@ class PlanningStore:
                     "candidate_actions": json.loads(row["candidate_actions"] or "[]"),
                     "chosen_action": json.loads(row["chosen_action"] or "null"),
                     "chosen_action_value": row["chosen_action_value"],
-                    "history_window_ref": json.loads(row["execution_history_window_ref"] or "{}"),
-                    "history_window_snapshot": json.loads(row["execution_history_window_snapshot"] or "[]"),
+                    "history_window_ref": json.loads(row["planning_history_window_ref"] or row["execution_history_window_ref"] or "{}"),
+                    "history_window_snapshot": json.loads(row["planning_history_window_snapshot"] or row["execution_history_window_snapshot"] or "[]"),
                 }
                 action_t = json.loads(row["executed_action"] or "null") or {}
                 execution_result = json.loads(row["execution_result"] or "null") or {}
@@ -382,6 +384,11 @@ class PlanningStore:
                     execution_result=execution_result,
                 )
                 next_state_t = {
+                    "conversation_id": row["conversation_id"],
+                    "chat_turn_id": row["chat_turn_id"],
+                    "chat_message_index": row["chat_message_index"],
+                    "history_window_ref": json.loads(row["execution_history_window_ref"] or "{}"),
+                    "history_window_snapshot": json.loads(row["execution_history_window_snapshot"] or "[]"),
                     "planning_next_state_ref": planning_next_state_ref,
                     "execution_next_state_ref": execution_next_state_ref,
                     "execution_result": execution_result,

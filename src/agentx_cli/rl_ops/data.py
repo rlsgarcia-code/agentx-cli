@@ -22,6 +22,7 @@ class RlOpsDataService:
         return {
             "status_cards": self._status_cards(),
             "latest_artifacts": self._latest_artifacts(),
+            "latest_test_runs": self.test_runs(limit=6)["runs"],
             "recent_events": self._recent_events(),
             "bucket_distribution": self._distribution("priority_bucket"),
             "feedback_distribution": self._distribution("feedback_kind"),
@@ -197,6 +198,81 @@ class RlOpsDataService:
         corpora.sort(key=sort_key, reverse=True)
         targets.sort(key=sort_key, reverse=True)
         return {"bundles": bundles[:50], "corpora": corpora[:50], "targets": targets[:50]}
+
+    def test_runs(self, limit: int = 50, *, group: str = "all", status: str = "all", query: str = "") -> dict[str, Any]:
+        root = self._test_runs_root()
+        if not root.exists():
+            return {"runs": [], "counts": {"total": 0, "passed": 0, "failed": 0}}
+        items: list[dict[str, Any]] = []
+        normalized_query = query.strip().lower()
+        for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if manifest.get("kind") != "test_run":
+                continue
+            if group != "all" and str(manifest.get("group") or "") != group:
+                continue
+            if status != "all" and str(manifest.get("status") or "") != status:
+                continue
+            haystack = " ".join(
+                [
+                    str(manifest.get("group") or ""),
+                    str(manifest.get("status") or ""),
+                    str(manifest.get("keyword") or ""),
+                    str(manifest.get("run_id") or ""),
+                ]
+            ).lower()
+            if normalized_query and normalized_query not in haystack:
+                continue
+            summary = manifest.get("summary") or {}
+            items.append(
+                {
+                    "run_id": manifest.get("run_id"),
+                    "group": manifest.get("group"),
+                    "status": manifest.get("status"),
+                    "keyword": manifest.get("keyword") or "",
+                    "created_at": manifest.get("created_at"),
+                    "started_at": manifest.get("started_at"),
+                    "finished_at": manifest.get("finished_at"),
+                    "return_code": manifest.get("return_code"),
+                    "tests": int(summary.get("tests", 0)),
+                    "passed": int(summary.get("passed", 0)),
+                    "failed": int(summary.get("failures", 0)) + int(summary.get("errors", 0)),
+                    "skipped": int(summary.get("skipped", 0)),
+                    "duration_s": float(summary.get("duration_s", 0.0)),
+                    "path": str(manifest_path.parent),
+                }
+            )
+        items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        counts = {
+            "total": len(items),
+            "passed": sum(1 for item in items if item["status"] == "completed" and item["failed"] == 0),
+            "failed": sum(1 for item in items if item["status"] == "failed" or item["failed"] > 0),
+            "running": sum(1 for item in items if item["status"] in {"queued", "running"}),
+        }
+        return {"runs": items[:limit], "counts": counts}
+
+    def test_run_detail(self, run_id: str) -> dict[str, Any] | None:
+        manifest_path = self._test_runs_root() / run_id / "manifest.json"
+        if not manifest_path.exists():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        log_path = manifest_path.parent / "stdout.log"
+        log_tail = ""
+        if log_path.exists():
+            try:
+                lines = log_path.read_text(encoding="utf-8").splitlines()
+                log_tail = "\n".join(lines[-80:])
+            except OSError:
+                log_tail = ""
+        manifest["log_tail"] = log_tail
+        manifest["path"] = str(manifest_path.parent)
+        return manifest
 
     def artifact_detail(self, artifact_path: str) -> dict[str, Any] | None:
         resolved = Path(artifact_path).expanduser().resolve()
@@ -501,6 +577,7 @@ class RlOpsDataService:
 
     def admin(self) -> dict[str, Any]:
         datasets = self.datasets()
+        tests = self.test_runs(limit=200)
         return {
             "db_path": str(self.db_path),
             "db_exists": self.db_path.exists(),
@@ -509,6 +586,7 @@ class RlOpsDataService:
                 "bundles": len(datasets["bundles"]),
                 "corpora": len(datasets["corpora"]),
                 "targets": len(datasets["targets"]),
+                "test_runs": tests["counts"]["total"],
             },
         }
 
@@ -596,6 +674,9 @@ class RlOpsDataService:
                 )
         if not self.datasets()["bundles"]:
             alerts.append({"level": "info", "message": "Nenhum bundle curado encontrado nos scan roots atuais."})
+        test_counts = self.test_runs(limit=200)["counts"]
+        if test_counts["failed"] > 0:
+            alerts.append({"level": "warning", "message": f"Existem {test_counts['failed']} test runs com falha para revisar."})
         return alerts[:6]
 
     def _distribution(self, column: str) -> list[dict[str, Any]]:
@@ -694,6 +775,14 @@ class RlOpsDataService:
             except ValueError:
                 continue
         return False
+
+    def _test_runs_root(self) -> Path:
+        for root in self.scan_roots:
+            candidate = root / "test_runs"
+            if candidate.exists():
+                return candidate
+        fallback_root = self.scan_roots[-1] if self.scan_roots else Path.cwd()
+        return fallback_root / "test_runs"
 
     @staticmethod
     def _fetch_scalar(connection: sqlite3.Connection, query: str) -> Any:

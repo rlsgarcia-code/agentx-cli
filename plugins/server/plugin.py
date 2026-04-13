@@ -13,6 +13,7 @@ from agentx_plugin_sdk.models import (
     PluginHealthStatus,
     PluginRenderResult,
     PluginToolSpec,
+    PluginUsageContextRequest,
 )
 
 
@@ -425,6 +426,28 @@ class ServerPlugin:
             },
         ]
 
+    def usage_context(self, request: PluginUsageContextRequest) -> dict[str, Any] | None:
+        namespace = request.namespace.strip().lower()
+        if namespace == "server":
+            return {
+                "summary": "Use `server` para operacao high level do host remoto por tarefa humana, como overview, health, access, activity, storage e services.",
+                "safe_actions": ["@server.overview", "@server.health", "@server.access", "@server.activity"],
+                "guarded_actions": ["@server.backup"],
+            }
+        if namespace == "streaming":
+            return {
+                "summary": "Use `streaming` para operar o stack da aplicacao, incluindo health, runtime, compare, publish e recover.",
+                "safe_actions": ["@streaming.overview", "@streaming.health", "@streaming.runtime", "@streaming.compare"],
+                "guarded_actions": ["@streaming.publish --confirm", "@streaming.recover --confirm", "@streaming.restart --confirm"],
+            }
+        if namespace == "linux":
+            return {
+                "summary": "Use `linux` para inspecao low level de rede, filesystem, systemd e shell remoto.",
+                "safe_actions": ["@linux.net.summary", "@linux.net.routes", "@linux.fs.read", "@linux.systemd.failed"],
+                "guarded_actions": [],
+            }
+        return None
+
     def tool_specs(self) -> list[PluginToolSpec]:
         return [
             PluginToolSpec(name="server.overview", description="Resumo operacional do host remoto.", input_schema={}),
@@ -762,7 +785,70 @@ class ServerPlugin:
         return PluginRenderResult(status="error", title="Unknown Server Command", body=request.args[0])
 
     def handle_natural_language(self, text: str, runtime: object) -> PluginRenderResult | None:
+        lowered = text.lower().strip()
+        focused = set(self._focused_namespaces(runtime))
+
+        focus_matches_server = bool(focused.intersection({"server", "streaming", "linux"}))
+        serverish_request = any(
+            token in lowered
+            for token in [
+                "servidor",
+                "server",
+                "host",
+                "streaming",
+                "docker",
+                "compose",
+                "container",
+                "containers",
+                "systemd",
+                "dns",
+                "ping",
+                "rota",
+                "route",
+            ]
+        )
+        if not focus_matches_server and not serverish_request:
+            return None
+
+        if any(token in lowered for token in ["container", "containers", "compose"]):
+            if any(token in lowered for token in ["log", "logs"]):
+                return self._execute_streaming_command(["compose.logs"])
+            return self._execute_streaming_command(["compose.ps"])
+
+        if any(token in lowered for token in ["saude", "saúde", "health", "runtime"]):
+            if "streaming" in lowered or "streaming" in focused:
+                return self._execute_streaming_command(["overview"])
+            return self.execute_command(
+                PluginExecutionRequest(
+                    raw_input=text,
+                    command_name="@server",
+                    args=["overview"],
+                    namespace="server",
+                ),
+                runtime=runtime,
+            )
+
+        if any(token in lowered for token in ["dns", "ping", "rota", "route", "reachability", "acesso", "access"]):
+            return self.execute_command(
+                PluginExecutionRequest(
+                    raw_input=text,
+                    command_name="@server",
+                    args=["access"],
+                    namespace="server",
+                ),
+                runtime=runtime,
+            )
+
         return None
+
+    @staticmethod
+    def _focused_namespaces(runtime: object) -> list[str]:
+        state = getattr(runtime, "state", None)
+        focus = getattr(state, "focus", None)
+        active = getattr(focus, "active_namespaces", None)
+        if not isinstance(active, list):
+            return []
+        return [str(item).strip().lower() for item in active if str(item).strip()]
 
     def _execute_streaming_command(self, args: list[str]) -> PluginRenderResult:
         if not args:

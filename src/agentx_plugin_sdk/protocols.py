@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from .models import (
     PluginCommandSpec,
     PluginConfig,
     PluginExecutionRequest,
     PluginHealthStatus,
+    PluginUsageContextRequest,
     PluginRenderResult,
     PluginToolSpec,
 )
@@ -32,6 +33,12 @@ class AgentXPlugin(Protocol):
     def help_sections(self) -> list[str]: ...
 
     def context_blocks(self) -> list[str]: ...
+
+    def selection_descriptor(self) -> dict[str, Any]: ...
+
+    def use_case_catalog(self) -> list[dict[str, Any]]: ...
+
+    def usage_context(self, request: PluginUsageContextRequest) -> dict[str, Any] | list[str] | str | None: ...
 
     def tool_specs(self) -> list[PluginToolSpec]: ...
 

@@ -394,6 +394,11 @@ tbody tr:hover {
   padding: 10px 12px;
 }
 
+.compact-input {
+  width: auto;
+  min-width: 160px;
+}
+
 .bar-list {
   display: grid;
   gap: 12px;

@@ -11,6 +11,7 @@ from uuid import uuid4
 from agentx_cli.engine.schema.common import MessageEntry
 from agentx_cli.engine.schemas import AgentState
 from agentx_plugin_sdk.loader import LoadedPlugin, PluginRegistry
+from agentx_plugin_sdk.models import PluginUsageContextRequest
 
 from .models import PlanningActionCandidate, PlanningDecision, PlanningReplayEvent, PluginSelectionDescriptor, PluginUseCase, ReplayBufferItem
 from .store import PlanningStore
@@ -51,67 +52,62 @@ class PlanningEngine:
         intent = self._infer_intent(state, user_input, relevant_namespaces)
         candidates = self._rank_candidates(state, user_input, relevant_namespaces)
         chosen = candidates[0] if candidates else None
-        system_context = self._build_system_context(state, intent, relevant_namespaces, chosen, candidates[:3], round_override_namespace)
+        system_context = self._build_system_context(state, user_input, intent, relevant_namespaces, chosen, candidates[:3], round_override_namespace)
         event_id = uuid4().hex
-
-        state.planning.chat_turn_counter = chat_turn_id
-        state.planning.current_system_context = system_context
-        state.planning.last_intent_inference = intent
-        state.planning.last_chosen_action = chosen.action_id if chosen is not None else None
-        state.planning.last_chosen_action_value = chosen.value if chosen is not None else None
-        state.planning.last_suggested_action_id = chosen.action_id if chosen is not None else None
-        state.planning.last_suggested_namespace = chosen.namespace if chosen is not None else None
-        state.planning.last_suggested_step_summary = chosen.summary if chosen is not None else None
-        state.planning.last_suggested_command_preview = chosen.command_preview if chosen is not None else None
-        state.planning.last_candidate_actions = [self._candidate_dict(item) or {} for item in candidates[:5]]
-        state.planning.last_relevant_namespaces = relevant_namespaces
-        state.planning.last_history_window_ref = history_window_ref
-        state.planning.last_planning_event_id = event_id
-
-        self.store.record_plan_turn(
-            PlanningReplayEvent(
-                event_id=event_id,
-                event_type="plan_turn",
-                session_id=state.planning.session_id,
-                conversation_id=state.planning.conversation_id,
-                chat_turn_id=chat_turn_id,
-                chat_message_index=chat_message_index,
-                history_window_ref=history_window_ref,
-                history_window_snapshot=history_window_snapshot,
-                intent_inference_at_t=intent,
-                focused_namespaces=list(state.focus.active_namespaces),
-                mode_name=state.focus.mode_name,
-                mode_namespace_weights=self._mode_namespace_weights(state),
-                active_plugins=[plugin.manifest.id for plugin in self.plugin_registry.active_plugins],
-                active_namespaces=self._all_active_namespaces(),
-                candidate_actions=[self._candidate_dict(item) for item in candidates[:8]],
-                chosen_action=self._candidate_dict(chosen) if chosen is not None else None,
-                chosen_action_value=chosen.value if chosen is not None else None,
-                executed_action=None,
-                execution_result=None,
-                user_feedback={"round_override_namespace": round_override_namespace},
-                reward=None,
-                next_state_ref={
-                    "last_planning_event_id": event_id,
-                    "last_suggested_action_id": state.planning.last_suggested_action_id,
-                    "last_suggested_command_preview": state.planning.last_suggested_command_preview,
-                },
-                done=False,
-            )
-        )
-
-        return PlanningDecision(
+        return self._persist_plan_decision(
+            state,
             event_id=event_id,
-            conversation_id=state.planning.conversation_id,
             chat_turn_id=chat_turn_id,
             chat_message_index=chat_message_index,
             history_window_ref=history_window_ref,
-            intent_inference=intent,
+            history_window_snapshot=history_window_snapshot,
+            intent=intent,
             relevant_namespaces=relevant_namespaces,
-            candidate_actions=candidates[:8],
-            chosen_action=chosen,
+            candidates=candidates,
+            chosen=chosen,
             system_context=system_context,
             round_override_namespace=round_override_namespace,
+        )
+
+    def plan_direct_turn(
+        self,
+        state: AgentState,
+        *,
+        raw_input: str,
+        namespace: str | None,
+        command_name: str,
+        selection_origin: str,
+    ) -> PlanningDecision:
+        chat_turn_id = state.planning.chat_turn_counter + 1
+        chat_message_index = len(state.conversation.messages)
+        history_window_snapshot = self._history_window_snapshot(state)
+        history_window_ref = self._history_window_ref(state)
+        relevant_namespaces = self._direct_relevant_namespaces(state, namespace)
+        candidate_space = self._candidate_space(state, relevant_namespaces)
+        chosen = self._direct_candidate(
+            state,
+            raw_input=raw_input,
+            namespace=namespace,
+            command_name=command_name,
+            selection_origin=selection_origin,
+        )
+        candidates = self._merge_candidate_space(candidate_space, chosen)
+        intent = self._direct_intent(raw_input=raw_input, namespace=namespace, command_name=command_name, selection_origin=selection_origin)
+        system_context = self._build_system_context(state, raw_input, intent, relevant_namespaces, chosen, candidates[:3], state.planning.round_override_namespace)
+        event_id = uuid4().hex
+        return self._persist_plan_decision(
+            state,
+            event_id=event_id,
+            chat_turn_id=chat_turn_id,
+            chat_message_index=chat_message_index,
+            history_window_ref=history_window_ref,
+            history_window_snapshot=history_window_snapshot,
+            intent=intent,
+            relevant_namespaces=relevant_namespaces,
+            candidates=candidates,
+            chosen=chosen,
+            system_context=system_context,
+            round_override_namespace=state.planning.round_override_namespace,
         )
 
     def record_execution(
@@ -134,11 +130,16 @@ class PlanningEngine:
         history_window_ref = self._history_window_ref(state)
         namespace_label = namespace or "global"
         followed_suggestion = self._matches_suggested_step(state, namespace_label, command_name, raw_input)
+        if (state.planning.last_selection_origin or "") in {"user_direct", "focused_implicit", "user_recorded_skill"}:
+            followed_suggestion = False
         chosen_action = {
             "action_id": f"{namespace_label}:{command_name}",
             "namespace": namespace_label,
             "summary": raw_input,
             "command_preview": raw_input,
+            "selection_origin": state.planning.last_selection_origin or "unknown",
+            "selection_confidence": state.planning.last_selection_confidence,
+            "selected_by_user": (state.planning.last_selection_origin or "").startswith("user_") or state.planning.last_selection_origin in {"focused_implicit", "user_direct"},
         }
         reward = 1.0 if result_status == "ok" else -1.0
         if followed_suggestion:
@@ -150,6 +151,7 @@ class PlanningEngine:
             "namespace": namespace_label,
             "command_name": command_name,
             "followed_suggestion": followed_suggestion,
+            "selection_origin": state.planning.last_selection_origin,
         }
 
         self.store.record_execution_event(
@@ -181,7 +183,12 @@ class PlanningEngine:
                 },
                 user_feedback={"implicit_follow": followed_suggestion},
                 reward=reward,
-                next_state_ref={"last_execution_title": result_title},
+                next_state_ref={
+                    "last_execution_title": result_title,
+                    "post_history_window_ref": history_window_ref,
+                    "post_history_window_snapshot": history_window_snapshot,
+                    "selection_origin": state.planning.last_selection_origin,
+                },
                 done=result_status != "ok",
             )
         )
@@ -220,6 +227,7 @@ class PlanningEngine:
                     "suggested_action_id": state.planning.last_suggested_action_id,
                     "suggested_command_preview": state.planning.last_suggested_command_preview,
                     "executed_action_id": chosen_action["action_id"],
+                    "selection_origin": state.planning.last_selection_origin,
                 },
             )
         )
@@ -351,6 +359,84 @@ class PlanningEngine:
     def clear_planning_buffer(self) -> dict[str, int]:
         return self.store.clear_planning_buffer()
 
+    def _persist_plan_decision(
+        self,
+        state: AgentState,
+        *,
+        event_id: str,
+        chat_turn_id: int,
+        chat_message_index: int,
+        history_window_ref: dict[str, int],
+        history_window_snapshot: list[dict[str, str]],
+        intent: str,
+        relevant_namespaces: list[str],
+        candidates: list[PlanningActionCandidate],
+        chosen: PlanningActionCandidate | None,
+        system_context: str,
+        round_override_namespace: str | None,
+    ) -> PlanningDecision:
+        state.planning.chat_turn_counter = chat_turn_id
+        state.planning.current_system_context = system_context
+        state.planning.last_intent_inference = intent
+        state.planning.last_chosen_action = chosen.action_id if chosen is not None else None
+        state.planning.last_chosen_action_value = chosen.value if chosen is not None else None
+        state.planning.last_suggested_action_id = chosen.action_id if chosen is not None else None
+        state.planning.last_suggested_namespace = chosen.namespace if chosen is not None else None
+        state.planning.last_suggested_step_summary = chosen.summary if chosen is not None else None
+        state.planning.last_suggested_command_preview = chosen.command_preview if chosen is not None else None
+        state.planning.last_selection_origin = chosen.selection_origin if chosen is not None else None
+        state.planning.last_selection_confidence = chosen.selection_confidence if chosen is not None else None
+        state.planning.last_candidate_actions = [self._candidate_dict(item) or {} for item in candidates[:5]]
+        state.planning.last_relevant_namespaces = relevant_namespaces
+        state.planning.last_history_window_ref = history_window_ref
+        state.planning.last_planning_event_id = event_id
+
+        self.store.record_plan_turn(
+            PlanningReplayEvent(
+                event_id=event_id,
+                event_type="plan_turn",
+                session_id=state.planning.session_id,
+                conversation_id=state.planning.conversation_id,
+                chat_turn_id=chat_turn_id,
+                chat_message_index=chat_message_index,
+                history_window_ref=history_window_ref,
+                history_window_snapshot=history_window_snapshot,
+                intent_inference_at_t=intent,
+                focused_namespaces=list(state.focus.active_namespaces),
+                mode_name=state.focus.mode_name,
+                mode_namespace_weights=self._mode_namespace_weights(state),
+                active_plugins=[plugin.manifest.id for plugin in self.plugin_registry.active_plugins],
+                active_namespaces=self._all_active_namespaces(),
+                candidate_actions=[self._candidate_dict(item) for item in candidates[:8]],
+                chosen_action=self._candidate_dict(chosen) if chosen is not None else None,
+                chosen_action_value=chosen.value if chosen is not None else None,
+                executed_action=None,
+                execution_result=None,
+                user_feedback={"round_override_namespace": round_override_namespace},
+                reward=None,
+                next_state_ref={
+                    "last_planning_event_id": event_id,
+                    "last_suggested_action_id": state.planning.last_suggested_action_id,
+                    "last_suggested_command_preview": state.planning.last_suggested_command_preview,
+                },
+                done=False,
+            )
+        )
+
+        return PlanningDecision(
+            event_id=event_id,
+            conversation_id=state.planning.conversation_id,
+            chat_turn_id=chat_turn_id,
+            chat_message_index=chat_message_index,
+            history_window_ref=history_window_ref,
+            intent_inference=intent,
+            relevant_namespaces=relevant_namespaces,
+            candidate_actions=candidates[:8],
+            chosen_action=chosen,
+            system_context=system_context,
+            round_override_namespace=round_override_namespace,
+        )
+
     def _relevant_namespaces(self, state: AgentState, user_input: str, round_override_namespace: str | None) -> list[str]:
         active = self._all_active_namespaces()
         relevant: list[str] = []
@@ -367,6 +453,19 @@ class PlanningEngine:
             relevant = list(active)
         return relevant
 
+    def _direct_relevant_namespaces(self, state: AgentState, namespace: str | None) -> list[str]:
+        active = self._all_active_namespaces()
+        relevant: list[str] = []
+        normalized = (namespace or "").strip().lower()
+        if normalized and normalized in active:
+            relevant.append(normalized)
+        for focused_namespace in state.focus.active_namespaces:
+            if focused_namespace in active and focused_namespace not in relevant:
+                relevant.append(focused_namespace)
+        if not relevant:
+            relevant = list(active)
+        return relevant
+
     def _infer_intent(self, state: AgentState, user_input: str, relevant_namespaces: list[str]) -> str:
         recent_user_text = " ".join(
             message.content
@@ -378,6 +477,11 @@ class PlanningEngine:
             basis = "general assistance"
         namespace_hint = ",".join(relevant_namespaces) if relevant_namespaces else "general"
         return f"{basis[:220]} [{namespace_hint}]"
+
+    @staticmethod
+    def _direct_intent(*, raw_input: str, namespace: str | None, command_name: str, selection_origin: str) -> str:
+        namespace_hint = (namespace or "global").strip().lower()
+        return f"{selection_origin}:{raw_input.strip() or command_name} [{namespace_hint}]"
 
     def _rank_candidates(self, state: AgentState, user_input: str, relevant_namespaces: list[str]) -> list[PlanningActionCandidate]:
         query_text = " ".join(
@@ -430,9 +534,93 @@ class PlanningEngine:
         candidates.sort(key=lambda item: (-item.value, item.namespace, item.action_id))
         return candidates
 
+    def _candidate_space(self, state: AgentState, relevant_namespaces: list[str]) -> list[PlanningActionCandidate]:
+        candidates: list[PlanningActionCandidate] = []
+        focus_set = set(state.focus.active_namespaces)
+        mode_weights = self._mode_namespace_weights(state)
+        for plugin in self.plugin_registry.active_plugins:
+            for use_case in self._plugin_use_cases(plugin):
+                if relevant_namespaces and use_case.namespace not in relevant_namespaces:
+                    continue
+                value = 0.0
+                if use_case.namespace in focus_set:
+                    value += 2.0
+                value += mode_weights.get(use_case.namespace, 0.0)
+                if state.planning.round_override_namespace == use_case.namespace:
+                    value += 4.0
+                candidates.append(
+                    PlanningActionCandidate(
+                        action_id=f"{use_case.namespace}:{use_case.use_case_id}",
+                        plugin_id=use_case.plugin_id,
+                        namespace=use_case.namespace,
+                        summary=use_case.summary,
+                        command_preview=use_case.command_preview,
+                        value=round(value, 3),
+                        use_case_id=use_case.use_case_id,
+                        tags=list(use_case.tags),
+                        guardrails=list(use_case.guardrails),
+                        selection_origin="candidate_space",
+                    )
+                )
+        candidates.sort(key=lambda item: (-item.value, item.namespace, item.action_id))
+        return candidates
+
+    def _direct_candidate(
+        self,
+        state: AgentState,
+        *,
+        raw_input: str,
+        namespace: str | None,
+        command_name: str,
+        selection_origin: str,
+    ) -> PlanningActionCandidate:
+        namespace_label = (namespace or "global").strip().lower() or "global"
+        confidence = self._selection_confidence(selection_origin)
+        return PlanningActionCandidate(
+            action_id=f"{namespace_label}:{command_name}",
+            plugin_id=namespace_label,
+            namespace=namespace_label,
+            summary=raw_input,
+            command_preview=raw_input,
+            value=confidence,
+            use_case_id="direct",
+            tags=["direct-command"],
+            guardrails=[],
+            selection_origin=selection_origin,
+            selection_confidence=confidence,
+            selected_by_user=selection_origin in {"user_direct", "focused_implicit", "user_recorded_skill"},
+        )
+
+    @staticmethod
+    def _selection_confidence(selection_origin: str) -> float:
+        if selection_origin == "user_recorded_skill":
+            return 1.0
+        if selection_origin == "focused_implicit":
+            return 0.4
+        if selection_origin == "user_direct":
+            return 0.25
+        if selection_origin == "plugin_nl":
+            return 0.6
+        return 0.75
+
+    @staticmethod
+    def _merge_candidate_space(
+        candidate_space: list[PlanningActionCandidate],
+        chosen: PlanningActionCandidate,
+    ) -> list[PlanningActionCandidate]:
+        merged = [chosen]
+        seen = {chosen.action_id}
+        for item in candidate_space:
+            if item.action_id in seen:
+                continue
+            seen.add(item.action_id)
+            merged.append(item)
+        return merged
+
     def _build_system_context(
         self,
         state: AgentState,
+        raw_input: str,
         intent: str,
         relevant_namespaces: list[str],
         chosen: PlanningActionCandidate | None,
@@ -451,10 +639,14 @@ class PlanningEngine:
         if chosen is not None:
             lines.append(f"- suggested next step: {chosen.summary} [{chosen.command_preview}]")
             lines.append(f"- estimated action value: {chosen.value}")
+            lines.append(f"- selection origin: {chosen.selection_origin}")
+            if chosen.selection_confidence is not None:
+                lines.append(f"- selection confidence: {chosen.selection_confidence}")
         if top_candidates:
             lines.append("- candidate steps:")
             for item in top_candidates[:3]:
                 lines.append(f"  - {item.namespace}: {item.summary} [{item.command_preview}] (value={item.value})")
+        lines.extend(self._plugin_usage_context_lines(raw_input=raw_input, intent=intent, relevant_namespaces=relevant_namespaces, chosen=chosen, state=state))
         lines.append("- use this as guidance, not as implicit authorization for guarded actions.")
         return "\n".join(lines)
 
@@ -489,6 +681,9 @@ class PlanningEngine:
             "use_case_id": candidate.use_case_id,
             "tags": list(candidate.tags),
             "guardrails": list(candidate.guardrails),
+            "selection_origin": candidate.selection_origin,
+            "selection_confidence": candidate.selection_confidence,
+            "selected_by_user": candidate.selected_by_user,
         }
 
     def _mode_namespace_weights(self, state: AgentState) -> dict[str, float]:
@@ -614,3 +809,68 @@ class PlanningEngine:
         if any(token in lowered for token in ["dns", "route", "systemd", "journal", "file", "ip ", "ping"]) and "linux" in active_namespaces and "linux" not in inferred:
             inferred.append("linux")
         return inferred
+
+    def _plugin_usage_context_lines(
+        self,
+        *,
+        raw_input: str,
+        intent: str,
+        relevant_namespaces: list[str],
+        chosen: PlanningActionCandidate | None,
+        state: AgentState,
+    ) -> list[str]:
+        lines: list[str] = []
+        seen_namespaces: set[str] = set()
+        namespaces = list(relevant_namespaces)
+        if chosen is not None:
+            namespaces = [item for item in namespaces if item != chosen.namespace]
+            namespaces.insert(0, chosen.namespace)
+        for namespace in namespaces[:2]:
+            if namespace in seen_namespaces:
+                continue
+            seen_namespaces.add(namespace)
+            plugin = self._plugin_for_namespace(namespace)
+            if plugin is None:
+                continue
+            getter = getattr(plugin.instance, "usage_context", None)
+            if not callable(getter):
+                continue
+            payload = getter(
+                PluginUsageContextRequest(
+                    namespace=namespace,
+                    intent=intent,
+                    raw_input=raw_input,
+                    focused_namespaces=list(state.focus.active_namespaces),
+                    mode_name=state.focus.mode_name,
+                    relevant_namespaces=list(relevant_namespaces),
+                    chosen_action_id=chosen.action_id if chosen is not None else None,
+                    candidate_action_ids=[str(item.get("action_id")) for item in state.planning.last_candidate_actions if isinstance(item, dict) and item.get("action_id")] if state.planning.last_candidate_actions else [],
+                )
+            )
+            if not payload:
+                continue
+            if isinstance(payload, str):
+                lines.append(f"- {namespace} context: {payload}")
+                continue
+            if isinstance(payload, dict):
+                summary = str(payload.get("summary") or "").strip()
+                if summary:
+                    lines.append(f"- {namespace} context: {summary}")
+                safe_actions = [str(item).strip() for item in list(payload.get("safe_actions") or []) if str(item).strip()]
+                guarded_actions = [str(item).strip() for item in list(payload.get("guarded_actions") or []) if str(item).strip()]
+                if safe_actions:
+                    lines.append(f"- {namespace} safe actions: {', '.join(safe_actions[:4])}")
+                if guarded_actions:
+                    lines.append(f"- {namespace} guarded actions: {', '.join(guarded_actions[:4])}")
+            elif isinstance(payload, list):
+                snippets = [str(item).strip() for item in payload if str(item).strip()]
+                if snippets:
+                    lines.append(f"- {namespace} context: {' | '.join(snippets[:3])}")
+        return lines
+
+    def _plugin_for_namespace(self, namespace: str) -> LoadedPlugin | None:
+        normalized = namespace.strip().lower()
+        for plugin in self.plugin_registry.active_plugins:
+            if normalized in self._plugin_namespaces(plugin):
+                return plugin
+        return None

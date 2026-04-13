@@ -271,18 +271,32 @@ class AgentXBrowserStrategy:
             return self._execute_focus_or_mode_command(command, state)
         if command.kind == "plugin_manager_command":
             return self._execute_plugin_manager_command(command)
+        planned_direct = False
+        if self._should_plan_direct_command(command):
+            self.planning.plan_direct_turn(
+                state,
+                raw_input=command.raw_input,
+                namespace=self._planning_namespace_for_command(command),
+                command_name=self._planning_command_name(command),
+                selection_origin=self._selection_origin_for_command(command),
+            )
+            planned_direct = True
         if command.kind == "plugin_command":
             result = self._execute_plugin_command(command)
+            self._record_command_conversation(state, command.raw_input, result)
             self._record_render_result(
                 state,
                 event_type="plugin_command",
                 raw_input=command.raw_input,
                 namespace=str(command.args.get("namespace") or ""),
-                command_name=str(command.command),
+                command_name=self._planning_command_name(command),
                 result=result,
+                advance_turn=not planned_direct,
             )
             return result
         result = self.executor.execute(command=command, state=state)
+        if self._should_record_direct_conversation(command):
+            self._record_command_conversation(state, command.raw_input, result)
         self._record_render_result(
             state,
             event_type=command.kind,
@@ -290,6 +304,7 @@ class AgentXBrowserStrategy:
             namespace="web" if command.kind == "browser_command" else "",
             command_name=str(command.command),
             result=result,
+            advance_turn=not planned_direct,
         )
         if command.kind == "skill_command":
             self._refresh_skill_suggestions()
@@ -894,6 +909,7 @@ class AgentXBrowserStrategy:
         namespace: str,
         command_name: str,
         result: RenderResult,
+        advance_turn: bool = True,
     ) -> None:
         preview = self._render_result_preview(result)
         level = self._render_result_level(result)
@@ -906,8 +922,48 @@ class AgentXBrowserStrategy:
             result_status=level,
             result_title=self._render_result_title(result),
             result_preview=preview,
-            advance_turn=True,
+            advance_turn=advance_turn,
         )
+
+    @staticmethod
+    def _should_plan_direct_command(command: ParsedCommand) -> bool:
+        return command.kind in {"plugin_command", "browser_command", "help_command", "generate", "record_command", "skill_command"}
+
+    @staticmethod
+    def _should_record_direct_conversation(command: ParsedCommand) -> bool:
+        return command.kind in {"plugin_command", "browser_command", "help_command", "generate", "record_command", "skill_command"}
+
+    @staticmethod
+    def _selection_origin_for_command(command: ParsedCommand) -> str:
+        if command.kind == "skill_command" and command.command == "skill_run":
+            return "user_recorded_skill"
+        if command.raw_input.startswith("@"):
+            return "user_direct"
+        return "focused_implicit"
+
+    @staticmethod
+    def _planning_namespace_for_command(command: ParsedCommand) -> str | None:
+        if command.kind == "browser_command":
+            return "web"
+        namespace = str(command.args.get("namespace") or "").strip().lower() if command.args else ""
+        if namespace:
+            return namespace
+        return None
+
+    @staticmethod
+    def _planning_command_name(command: ParsedCommand) -> str:
+        if command.kind == "plugin_command":
+            argv = [str(item).strip() for item in list(command.args.get("argv") or []) if str(item).strip()]
+            if argv:
+                return argv[0]
+        return str(command.command)
+
+    def _record_command_conversation(self, state: AgentState, raw_input: str, result: RenderResult) -> None:
+        state.record_user_message(raw_input)
+        preview = self._render_result_preview(result).strip()
+        if preview:
+            state.record_agent_message(preview)
+            state.final_response = preview
 
     def _handle_planning_control(self, control: tuple[str, object], state: AgentState) -> RenderResult:
         action, value = control

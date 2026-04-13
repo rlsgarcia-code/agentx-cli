@@ -30,6 +30,8 @@ def test_planning_engine_persists_conversation_and_chat_point(tmp_path: Path) ->
     assert decision.chat_message_index == 2
     assert decision.chosen_action is not None
     assert decision.chosen_action.namespace == "streaming"
+    assert "streaming context:" in decision.system_context
+    assert "streaming safe actions:" in decision.system_context
 
     with sqlite3.connect(db_path) as connection:
         row = connection.execute(
@@ -49,22 +51,35 @@ def test_planning_engine_records_direct_use_step(tmp_path: Path) -> None:
     db_path = tmp_path / "planning.sqlite3"
     engine = PlanningEngine(plugin_registry=registry, db_path=db_path)
     state = AgentState()
+    state.record_user_message("compare com o remoto antes")
+    decision = engine.plan_direct_turn(
+        state,
+        raw_input="@streaming.publish --confirm",
+        namespace="streaming",
+        command_name="publish",
+        selection_origin="user_direct",
+    )
+    state.record_user_message("@streaming.publish --confirm")
+    state.record_agent_message("ok")
 
     engine.record_execution(
         state,
         event_type="plugin_command",
         raw_input="@streaming.publish --confirm",
         namespace="streaming",
-        command_name="streaming.publish",
+        command_name="publish",
         result_status="ok",
         result_title="Streaming Publish",
         result_preview="ok",
-        advance_turn=True,
     )
 
     assert state.planning.chat_turn_counter == 1
 
     with sqlite3.connect(db_path) as connection:
+        planning_row = connection.execute(
+            "SELECT chosen_action, candidate_actions FROM planning_turns WHERE event_id = ?",
+            (decision.event_id,),
+        ).fetchone()
         execution_row = connection.execute(
             "SELECT event_type, conversation_id, chat_turn_id, executed_action, reward FROM execution_events ORDER BY created_at DESC LIMIT 1"
         ).fetchone()
@@ -72,17 +87,61 @@ def test_planning_engine_records_direct_use_step(tmp_path: Path) -> None:
             "SELECT feedback_kind, feedback_payload, reward FROM feedback_events ORDER BY created_at DESC LIMIT 1"
         ).fetchone()
 
+    assert planning_row is not None
+    assert json.loads(planning_row[0])["selection_origin"] == "user_direct"
+    assert json.loads(planning_row[0])["selection_confidence"] == 0.25
+    assert json.loads(planning_row[1])
     assert execution_row is not None
     assert execution_row[0] == "plugin_command"
     assert execution_row[1] == state.planning.conversation_id
     assert execution_row[2] == 1
-    assert "streaming.publish" in execution_row[3]
+    assert '"selection_origin": "user_direct"' in execution_row[3]
     assert execution_row[4] == 1.0
 
     assert feedback_row is not None
     assert feedback_row[0] == "implicit_follow"
     assert json.loads(feedback_row[1])["followed_suggestion"] is False
     assert feedback_row[2] == 0.0
+
+
+def test_planning_engine_replay_uses_pre_and_post_state_windows(tmp_path: Path) -> None:
+    registry = _load_registry()
+    db_path = tmp_path / "planning.sqlite3"
+    engine = PlanningEngine(plugin_registry=registry, db_path=db_path)
+    state = AgentState()
+    state.record_user_message("o streaming caiu")
+    state.record_agent_message("vamos investigar")
+
+    engine.plan_direct_turn(
+        state,
+        raw_input="@streaming.health",
+        namespace="streaming",
+        command_name="health",
+        selection_origin="user_direct",
+    )
+    state.record_user_message("@streaming.health")
+    state.record_agent_message("streaming ok")
+    engine.record_execution(
+        state,
+        event_type="plugin_command",
+        raw_input="@streaming.health",
+        namespace="streaming",
+        command_name="health",
+        result_status="ok",
+        result_title="Streaming Health",
+        result_preview="streaming ok",
+    )
+
+    processed = engine.process_replay_backlog(limit=16)
+    assert processed >= 1
+    batch = engine.sample_replay_batch(batch_size=1)
+    item = batch[0]
+    pre_window = item.state_t["history_window_snapshot"]
+    post_window = item.next_state_t["history_window_snapshot"]
+    assert pre_window[-1]["content"] == "vamos investigar"
+    assert all(message["content"] != "@streaming.health" for message in pre_window)
+    assert any(message["content"] == "@streaming.health" for message in post_window)
+    assert any(message["content"] == "streaming ok" for message in post_window)
 
 
 def test_planning_engine_persists_mode_weights_from_resolver(tmp_path: Path) -> None:

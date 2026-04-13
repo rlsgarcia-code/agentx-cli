@@ -42,7 +42,7 @@ class DiffusionPlugin:
         return "diffusion"
 
     def focus_commands(self) -> list[str]:
-        return ["health", "models", "generate"]
+        return ["help", "health", "models", "generate"]
 
     def configure(self, config: PluginConfig) -> None:
         self.base_url = str(config.values.get("base_url", self.base_url))
@@ -54,8 +54,11 @@ class DiffusionPlugin:
 
     def prompt_suggestions(self) -> list[str]:
         return [
+            "@diffusion.health",
+            "@diffusion.models",
+            '@diffusion.generate --model flux.1-dev --prompt "cinematic panda"',
             "liste os modelos de difusão disponíveis",
-            "gere uma imagem com flux.1-dev",
+            "gere imagem de um panda",
         ]
 
     def prompt_tips(self) -> dict[str, str]:
@@ -264,9 +267,9 @@ class DiffusionPlugin:
 
     def _extract_generation_prompt(self, text: str) -> str | None:
         patterns = [
-            r"gere uma imagem(?: de| com)?\s+(.+)$",
-            r"crie uma imagem(?: de| com)?\s+(.+)$",
-            r"generate an image(?: of| with)?\s+(.+)$",
+            r"gere(?:\s+uma)?\s+imagem(?: de| com)?\s+(.+)$",
+            r"crie(?:\s+uma)?\s+imagem(?: de| com)?\s+(.+)$",
+            r"generate(?:\s+an)?\s+image(?: of| with)?\s+(.+)$",
         ]
         for pattern in patterns:
             match = re.search(pattern, text, flags=re.IGNORECASE)

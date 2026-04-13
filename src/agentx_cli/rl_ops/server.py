@@ -3,14 +3,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
 import threading
+from datetime import datetime, timezone
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 
 from agentx_cli.config import load_config
 from agentx_cli.engine.planning import PlanningEngine
@@ -20,12 +25,23 @@ from .data import RlOpsDataService
 
 
 class RlOpsJobManager:
-    def __init__(self, engine: PlanningEngine, artifact_root: Path) -> None:
+    def __init__(
+        self,
+        engine: PlanningEngine,
+        artifact_root: Path,
+        *,
+        project_root: Path | None = None,
+        test_command_resolver: Callable[..., list[str]] | None = None,
+    ) -> None:
         self.engine = engine
         self.artifact_root = artifact_root
+        self.project_root = (project_root or Path.cwd()).resolve()
+        self.test_runs_root = self.artifact_root / "test_runs"
         self.artifact_root.mkdir(parents=True, exist_ok=True)
+        self.test_runs_root.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, dict[str, object]] = {}
         self._lock = threading.Lock()
+        self._test_command_resolver = test_command_resolver
 
     def list_jobs(self, limit: int = 20) -> dict[str, object]:
         with self._lock:
@@ -95,6 +111,8 @@ class RlOpsJobManager:
                     self.artifact_root / "targets",
                     tasks=list(tasks) if tasks else None,
                 )
+            elif job_kind == "tests":
+                result = self._run_test_job(job_id, payload)
             else:
                 raise RuntimeError(f"Unsupported job kind: {job_kind}")
         except Exception as exc:  # pragma: no cover - defensive path
@@ -107,15 +125,103 @@ class RlOpsJobManager:
 
         with self._lock:
             job = self._jobs[job_id]
-            job["status"] = "completed"
+            job["status"] = "failed" if isinstance(result, dict) and result.get("status") == "failed" else "completed"
             job["finished_at"] = self._timestamp()
             job["result"] = result
 
     @staticmethod
     def _timestamp() -> str:
-        from datetime import datetime, timezone
-
         return datetime.now(timezone.utc).isoformat()
+
+    def _run_test_job(self, job_id: str, payload: dict[str, object]) -> dict[str, object]:
+        run_dir = self.test_runs_root / job_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        junit_path = run_dir / "junit.xml"
+        log_path = run_dir / "stdout.log"
+        group = str(payload.get("group", "core") or "core")
+        keyword = str(payload.get("keyword", "") or "")
+        command = self._resolve_test_command(group=group, keyword=keyword, junit_path=junit_path)
+        manifest = {
+            "run_id": job_id,
+            "kind": "test_run",
+            "group": group,
+            "keyword": keyword,
+            "status": "running",
+            "command": command,
+            "cwd": str(self.project_root),
+            "created_at": self._timestamp(),
+            "started_at": self._timestamp(),
+            "finished_at": None,
+            "return_code": None,
+            "summary": None,
+            "log_path": str(log_path),
+            "junit_path": str(junit_path),
+        }
+        self._write_manifest(run_dir, manifest)
+        completed = subprocess.run(
+            command,
+            cwd=self.project_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+        )
+        log_path.write_text(completed.stdout or "", encoding="utf-8")
+        summary = self._parse_junit_summary(junit_path)
+        manifest["status"] = "completed" if completed.returncode == 0 else "failed"
+        manifest["finished_at"] = self._timestamp()
+        manifest["return_code"] = completed.returncode
+        manifest["summary"] = summary
+        self._write_manifest(run_dir, manifest)
+        return manifest
+
+    def _resolve_test_command(self, *, group: str, keyword: str, junit_path: Path) -> list[str]:
+        if callable(self._test_command_resolver):
+            return list(self._test_command_resolver(group=group, keyword=keyword, junit_path=junit_path))
+        command = [
+            sys.executable,
+            str(self.project_root / "scripts" / "test_matrix.py"),
+            "--group",
+            group,
+            "--quiet",
+            "--maxfail",
+            "1",
+            "--junitxml",
+            str(junit_path),
+        ]
+        if keyword.strip():
+            command.extend(["--keyword", keyword.strip()])
+        return command
+
+    @staticmethod
+    def _write_manifest(run_dir: Path, manifest: dict[str, object]) -> None:
+        (run_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=True, indent=2, sort_keys=True), encoding="utf-8")
+
+    @staticmethod
+    def _parse_junit_summary(junit_path: Path) -> dict[str, object]:
+        if not junit_path.exists():
+            return {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "passed": 0, "duration_s": 0.0}
+        try:
+            root = ET.fromstring(junit_path.read_text(encoding="utf-8"))
+        except (OSError, ET.ParseError):
+            return {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "passed": 0, "duration_s": 0.0}
+        suite = root
+        if root.tag == "testsuites":
+            suite = root.find("testsuite") or root
+        tests = int(suite.attrib.get("tests", 0))
+        failures = int(suite.attrib.get("failures", 0))
+        errors = int(suite.attrib.get("errors", 0))
+        skipped = int(suite.attrib.get("skipped", 0))
+        duration_s = round(float(suite.attrib.get("time", 0.0)), 3)
+        passed = max(0, tests - failures - errors - skipped)
+        return {
+            "tests": tests,
+            "failures": failures,
+            "errors": errors,
+            "skipped": skipped,
+            "passed": passed,
+            "duration_s": duration_s,
+        }
 
 
 def run_server(
@@ -136,7 +242,7 @@ def run_server(
         RlOpsRequestHandler,
         static_root=Path(str(static_root)),
         data_service=data_service,
-        job_manager=RlOpsJobManager(planning_engine, artifact_root),
+        job_manager=RlOpsJobManager(planning_engine, artifact_root, project_root=Path.cwd()),
         artifact_root=artifact_root,
     )
     server = ThreadingHTTPServer((host, port), handler)
@@ -201,6 +307,21 @@ class RlOpsRequestHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/datasets":
             self._write_json(self.data_service.datasets())
+            return
+        if parsed.path == "/api/tests":
+            limit = int(parse_qs(parsed.query).get("limit", ["50"])[0])
+            group = parse_qs(parsed.query).get("group", ["all"])[0]
+            status = parse_qs(parsed.query).get("status", ["all"])[0]
+            query = parse_qs(parsed.query).get("query", [""])[0]
+            self._write_json(self.data_service.test_runs(limit=limit, group=group, status=status, query=query))
+            return
+        if parsed.path.startswith("/api/tests/"):
+            run_id = parsed.path.rsplit("/", 1)[-1]
+            detail = self.data_service.test_run_detail(run_id)
+            if detail is None:
+                self.send_error(HTTPStatus.NOT_FOUND, "Test run not found")
+                return
+            self._write_json(detail)
             return
         if parsed.path == "/api/episodes":
             limit = int(parse_qs(parsed.query).get("limit", ["50"])[0])
@@ -281,6 +402,9 @@ class RlOpsRequestHandler(SimpleHTTPRequestHandler):
                 if latest_corpus:
                     payload["corpus_dir"] = latest_corpus.get("path")
             self._write_json(self.job_manager.submit("format", payload), status=HTTPStatus.ACCEPTED)
+            return
+        if parsed.path == "/api/jobs/tests":
+            self._write_json(self.job_manager.submit("tests", payload), status=HTTPStatus.ACCEPTED)
             return
         self.send_error(HTTPStatus.NOT_FOUND, "Unknown endpoint")
 

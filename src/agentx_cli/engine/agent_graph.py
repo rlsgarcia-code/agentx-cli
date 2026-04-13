@@ -4,9 +4,6 @@ import os
 import re
 from typing import Any
 
-from langchain_openai import ChatOpenAI
-from langgraph.graph import END, START, StateGraph
-
 from agentx_cli.engine.browser.adapter import BrowserAdapter
 from agentx_cli.engine.browser_tools import BrowserTools
 from agentx_cli.engine.prompts import FINAL_RESPONSE_PROMPT, INTENT_PROMPT, SYSTEM_PROMPT
@@ -20,9 +17,11 @@ class AgentXLangGraphAgent:
         self.tools = BrowserTools(browser)
         self.max_iterations = max_iterations
         self.model = self._build_model()
-        self.graph = self._build_graph()
+        self.graph = self._build_graph() if self.model is not None else None
 
     def run_turn(self, user_input: str, state: AgentState) -> tuple[str, AgentState]:
+        if self.graph is None:
+            return self._run_turn_without_model(user_input=user_input, state=state)
         payload = state.to_graph_state()
         payload["incoming_user_message"] = user_input
         result = self.graph.invoke(payload)
@@ -34,6 +33,8 @@ class AgentXLangGraphAgent:
         return response, next_state
 
     def _build_graph(self):
+        from langgraph.graph import END, START, StateGraph
+
         graph = StateGraph(GraphState)
         graph.add_node("ingest_user_message", self._ingest_user_message)
         graph.add_node("interpret_intent", self._interpret_intent)
@@ -57,6 +58,57 @@ class AgentXLangGraphAgent:
         graph.add_edge("observe_result", "interpret_intent")
         graph.add_edge("finalize_response", END)
         return graph.compile()
+
+    def _run_turn_without_model(self, user_input: str, state: AgentState) -> tuple[str, AgentState]:
+        next_state = AgentState.model_validate(state.model_dump(mode="python"))
+        next_state.record_user_message(user_input)
+        next_state.task.current_goal = user_input
+        next_state.task.current_plan = []
+        next_state.task.current_step = None
+        next_state.task.status = "running"
+        next_state.task.error_message = None
+        next_state.intent = None
+        next_state.pending_tool_name = None
+        next_state.pending_tool_args = {}
+        next_state.last_tool_result = None
+        next_state.final_response = None
+        next_state.iteration_count = 0
+        next_state.consecutive_failures = 0
+
+        while next_state.iteration_count < self.max_iterations:
+            intent = self._fallback_intent(next_state)
+            next_state.intent = intent
+            next_state.task.current_goal = intent.goal
+            next_state.task.current_plan = intent.plan
+            next_state.task.current_step = intent.current_step
+
+            if next_state.consecutive_failures >= 2 or intent.action_type in {"answer_only", "finish"}:
+                break
+
+            tool_name = intent.tool_name
+            tool_args = intent.tool_args
+            if intent.needs_browser and not next_state.browser.browser_open and tool_name != "open_browser":
+                tool_name = "open_browser"
+                tool_args = {}
+
+            if not tool_name:
+                break
+
+            result = self.tools.execute(tool_name, **tool_args)
+            next_state.last_tool_result = {"tool_name": tool_name, **result}
+            next_state.pending_tool_name = None
+            next_state.pending_tool_args = {}
+            next_state.iteration_count += 1
+            next_state.apply_tool_result(tool_name, next_state.last_tool_result)
+
+            if not result.get("success"):
+                continue
+
+        response = self._fallback_final_response(next_state)
+        next_state.final_response = response
+        next_state.record_agent_message(response)
+        next_state.task.status = "done" if next_state.task.error_message is None else next_state.task.status
+        return response, next_state
 
     def _ingest_user_message(self, raw_state: dict[str, Any]) -> dict[str, Any]:
         state = AgentState.from_graph_state(raw_state)
@@ -405,6 +457,27 @@ class AgentXLangGraphAgent:
                 response_strategy="Return the visible controls.",
             )
 
+        if current_url and self._is_search_results_request(lower):
+            if not state.browser.last_page_text:
+                return AgentIntent(
+                    needs_browser=True,
+                    action_type="tool_call",
+                    goal=message,
+                    plan=["Extract the current search results page text.", "List the main results."],
+                    current_step="Extract the current page text.",
+                    tool_name="extract_page_text",
+                    tool_args={},
+                    response_strategy="List the main search results from the current page.",
+                )
+            return AgentIntent(
+                needs_browser=False,
+                action_type="answer_only",
+                goal=message,
+                plan=["Answer from the current search results page text."],
+                current_step="Use the extracted search results text.",
+                response_strategy="List the main search results from the current page.",
+            )
+
         if any(token in lower for token in ["volte", "go back", "back"]):
             return AgentIntent(
                 needs_browser=True,
@@ -498,6 +571,10 @@ class AgentXLangGraphAgent:
         if state.task.error_message:
             return f"I could not complete the request: {state.task.error_message}"
 
+        capabilities = self._capabilities_response(state.conversation.last_user_message or "")
+        if capabilities is not None:
+            return capabilities
+
         result = state.last_tool_result or state.browser.last_observation or {}
         if result.get("results"):
             lines = ["Top results:"]
@@ -523,9 +600,11 @@ class AgentXLangGraphAgent:
 
         return "I do not have enough context yet to answer that."
 
-    def _build_model(self) -> ChatOpenAI | None:
+    def _build_model(self):
         if not os.getenv("OPENAI_API_KEY"):
             return None
+        from langchain_openai import ChatOpenAI
+
         return ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"), temperature=0)
 
     def _intent_after_successful_tool(
@@ -584,7 +663,17 @@ class AgentXLangGraphAgent:
     def _is_search_request(lowered_text: str) -> bool:
         return any(
             token in lowered_text
-            for token in ["research", "procure", "pesquise", "busque", "search for", "search ", "find "]
+            for token in [
+                "research",
+                "procure",
+                "pesquise",
+                "busque",
+                "caixa de pesquisa",
+                "caixa de busca",
+                "search for",
+                "search ",
+                "find ",
+            ]
         )
 
     @staticmethod
@@ -602,13 +691,24 @@ class AgentXLangGraphAgent:
 
     @staticmethod
     def _search_query_from_message(text: str) -> str:
+        stripped = text.strip()
+        patterns = [
+            r"(?:agora\s+)?(?:na\s+caixa\s+de\s+(?:pesquisa|busca)\s+)?(?:procure|pesquise|busque)\s+(?:por\s+)?(.+)$",
+            r"(?:agora\s+)?(?:search\s+for|search|find)\s+(.+)$",
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, stripped, flags=re.IGNORECASE)
+            if match:
+                query = match.group(1).strip(" .")
+                if query:
+                    return query
         cleaned = re.sub(
-            r"^(procure|pesquise|busque|search for|search|find)\s+(por\s+)?",
+            r"^(?:agora\s+)?(?:na\s+caixa\s+de\s+(?:pesquisa|busca)\s+)?",
             "",
-            text.strip(),
+            stripped,
             flags=re.IGNORECASE,
-        )
-        return cleaned or text
+        ).strip()
+        return cleaned or stripped
 
     def _infer_navigation_target(self, text: str) -> str | None:
         lowered = text.lower()
@@ -693,6 +793,11 @@ class AgentXLangGraphAgent:
     @staticmethod
     def _answer_from_page_text(user_message: str, page_text: str) -> str | None:
         lowered = user_message.lower()
+        if AgentXLangGraphAgent._is_search_results_request(lowered):
+            results = AgentXLangGraphAgent._search_results_from_page_text(page_text)
+            if results:
+                return "Top results from the current page:\n" + "\n".join(f"- {item}" for item in results)
+            return None
         if any(token in lowered for token in ["resuma", "sumarize", "summarize"]):
             excerpt = page_text[:900].strip()
             return f"Summary based on the current page:\n\n{excerpt}" if excerpt else None
@@ -717,3 +822,77 @@ class AgentXLangGraphAgent:
 
         answer = "\n\n".join(snippets)
         return f"About `{topic}`:\n\n{answer[:1200].strip()}"
+
+    @staticmethod
+    def _is_search_results_request(lowered_text: str) -> bool:
+        return any(
+            token in lowered_text
+            for token in [
+                "principais resultados",
+                "resultados principais",
+                "liste os resultados",
+                "listar os resultados",
+                "quais os resultados",
+                "top results",
+                "main results",
+            ]
+        )
+
+    @staticmethod
+    def _search_results_from_page_text(page_text: str) -> list[str]:
+        candidates: list[str] = []
+        ignored = {
+            "google",
+            "todos",
+            "all",
+            "images",
+            "imagens",
+            "videos",
+            "vídeos",
+            "maps",
+            "shopping",
+            "news",
+            "notícias",
+            "tools",
+            "ferramentas",
+        }
+        for block in re.split(r"\n{2,}", page_text):
+            lines = [re.sub(r"\s+", " ", line).strip() for line in block.splitlines()]
+            lines = [line for line in lines if line]
+            if not lines:
+                continue
+            title = lines[0]
+            if len(title) < 12 or len(title) > 140:
+                continue
+            if title.lower() in ignored:
+                continue
+            if title.startswith("http://") or title.startswith("https://"):
+                continue
+            if title not in candidates:
+                candidates.append(title)
+            if len(candidates) >= 5:
+                break
+        return candidates
+
+    @staticmethod
+    def _capabilities_response(user_message: str) -> str | None:
+        lowered = user_message.lower().strip()
+        if not lowered:
+            return None
+        triggers = [
+            "o que vc consegue fazer",
+            "o que você consegue fazer",
+            "o que consegue fazer",
+            "what can you do",
+            "como você pode ajudar",
+            "ajuda",
+            "help",
+        ]
+        if not any(trigger in lowered for trigger in triggers):
+            return None
+        return (
+            "Posso navegar no browser com `@web.open`, `@web.goto`, `@web.search`, interagir com páginas com "
+            "`@web.click`, `@web.type`, `@web.press`, `@web.extract`, travar namespaces com `@focus`, aplicar "
+            "presets com `@mode`, gerenciar plugins com `@plugins list|enable|disable` e mostrar a referência "
+            "com `@help`."
+        )

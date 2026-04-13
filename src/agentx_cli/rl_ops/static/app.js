@@ -3,6 +3,7 @@ const state = {
   overview: null,
   replay: null,
   episodes: null,
+  tests: null,
   datasets: null,
   runs: null,
   ingestion: null,
@@ -10,6 +11,9 @@ const state = {
   jobs: null,
   replayQuery: "",
   replayBucket: "all",
+  testGroup: "all",
+  testStatus: "all",
+  testQuery: "",
   runningPoller: null,
   backgroundPoller: null,
 };
@@ -40,6 +44,10 @@ const viewConfig = {
   runs: {
     title: "Planning Runs",
     subtitle: "Conversas tratadas como runs operacionais, com linha do tempo, aceita/rejeita e valor medio das acoes.",
+  },
+  tests: {
+    title: "Tests",
+    subtitle: "Execucao e analise da malha de testes do CLI, segregada por grupos core e plugins.",
   },
   datasets: {
     title: "Datasets",
@@ -96,6 +104,7 @@ async function loadData(force = false) {
     state.overview &&
     state.replay &&
     state.episodes &&
+    state.tests &&
     state.datasets &&
     state.runs &&
     state.ingestion &&
@@ -104,10 +113,11 @@ async function loadData(force = false) {
   ) {
     return;
   }
-  const [overview, replay, episodes, datasets, runs, ingestion, admin, jobs] = await Promise.all([
+  const [overview, replay, episodes, tests, datasets, runs, ingestion, admin, jobs] = await Promise.all([
     fetchJson("/api/overview"),
     fetchJson("/api/replay-buffer?limit=80"),
     fetchJson("/api/episodes?limit=40"),
+    fetchJson("/api/tests?limit=50"),
     fetchJson("/api/datasets"),
     fetchJson("/api/runs?limit=40"),
     fetchJson("/api/ingestion?limit=80"),
@@ -117,6 +127,7 @@ async function loadData(force = false) {
   state.overview = overview;
   state.replay = replay;
   state.episodes = episodes;
+  state.tests = tests;
   state.datasets = datasets;
   state.runs = runs;
   state.ingestion = ingestion;
@@ -133,10 +144,11 @@ function updatePolling() {
       state.jobs = await fetchJson("/api/jobs");
       state.datasets = await fetchJson("/api/datasets");
       state.episodes = await fetchJson("/api/episodes?limit=40");
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
       state.overview = await fetchJson("/api/overview");
       state.admin = await fetchJson("/api/admin");
       renderContextStrip();
-      if (state.activeView === "dashboard" || state.activeView === "datasets" || state.activeView === "admin" || state.activeView === "episodes") {
+      if (state.activeView === "dashboard" || state.activeView === "datasets" || state.activeView === "admin" || state.activeView === "episodes" || state.activeView === "tests") {
         await render();
       }
       updatePolling();
@@ -150,7 +162,7 @@ function updatePolling() {
     state.backgroundPoller = window.setInterval(async () => {
       try {
         await loadData(true);
-        if (["dashboard", "ingestion", "replay", "episodes", "runs", "admin"].includes(state.activeView)) {
+        if (["dashboard", "ingestion", "replay", "episodes", "runs", "tests", "admin"].includes(state.activeView)) {
           await render();
         }
       } catch (_error) {
@@ -168,6 +180,7 @@ function renderContextStrip() {
     { label: "Replay", value: state.replay?.stats?.total_items ?? 0 },
     { label: "Episodes", value: state.episodes?.episodes?.length ?? 0 },
     { label: "Runs", value: state.runs?.runs?.length ?? 0 },
+    { label: "Tests", value: state.tests?.counts?.total ?? 0 },
     { label: "Jobs", value: runningJobs ? `${runningJobs} running` : "idle" },
   ];
   latestArtifacts.forEach((artifact) => {
@@ -200,6 +213,8 @@ async function render() {
     sections.push(renderEpisodes());
   } else if (state.activeView === "runs") {
     sections.push(renderRuns());
+  } else if (state.activeView === "tests") {
+    sections.push(renderTests());
   } else if (state.activeView === "datasets") {
     sections.push(renderDatasets());
   } else if (state.activeView === "evaluation") {
@@ -215,6 +230,7 @@ function renderDashboard() {
   const cards = state.overview?.status_cards ?? [];
   const recent = state.overview?.recent_events ?? [];
   const alerts = state.overview?.alerts ?? [];
+  const latestTests = (state.tests?.runs ?? []).slice(0, 6);
   return `
     <div class="grid cards-6">
       ${cards.map((card) => `
@@ -251,8 +267,47 @@ function renderDashboard() {
           ` : renderEmptyInline("Sem alertas importantes agora.")}
         </div>
       </section>
-      ${renderActionConsole()}
+      ${renderActionConsole(true)}
     </div>
+    <div class="section-spacer"></div>
+    <section class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Latest test runs</h3>
+        <p>Monitoramento rapido dos testes sem sair do dashboard.</p>
+      </div>
+      <div class="panel-body">
+        <div class="toolbar">
+          <select class="text-input compact-input" id="dashboard-tests-group-filter">
+            ${["all", "core", "plugins", "server-plugin", "diffusion-plugin", "planning", "journeys", "rl-ops"].map((group) => `<option value="${escapeAttr(group)}" ${group === state.testGroup ? "selected" : ""}>${escapeHtml(group)}</option>`).join("")}
+          </select>
+          <select class="text-input compact-input" id="dashboard-tests-status-filter">
+            ${["all", "completed", "failed", "queued", "running"].map((status) => `<option value="${escapeAttr(status)}" ${status === state.testStatus ? "selected" : ""}>${escapeHtml(status)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="table-wrap">
+        ${latestTests.length ? `
+          <table>
+            <thead>
+              <tr><th>Group</th><th>Status</th><th>Tests</th><th>Passed</th><th>Failed</th><th>Duration</th><th>Created</th></tr>
+            </thead>
+            <tbody>
+              ${latestTests.map((item) => `
+                <tr data-test-run-id="${escapeAttr(item.run_id)}">
+                  <td>${escapeHtml(item.group || "—")}</td>
+                  <td><span class="tag ${escapeAttr(item.status || "unknown")}">${escapeHtml(item.status || "unknown")}</span></td>
+                  <td>${escapeHtml(String(item.tests ?? 0))}</td>
+                  <td>${escapeHtml(String(item.passed ?? 0))}</td>
+                  <td>${escapeHtml(String(item.failed ?? 0))}</td>
+                  <td>${escapeHtml(String(item.duration_s ?? 0))}</td>
+                  <td>${escapeHtml(item.created_at || "—")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        ` : renderEmptyInline("Nenhum test run registrado ainda.")}
+        </div>
+      </div>
+    </section>
     <div class="section-spacer"></div>
     <section class="panel">
       <div class="panel-head">
@@ -471,7 +526,7 @@ function renderDatasets() {
   const datasets = state.datasets ?? { bundles: [], corpora: [], targets: [] };
   return `
     <div class="grid cards-2">
-      ${renderActionConsole()}
+      ${renderActionConsole(false)}
       ${renderJobPanel()}
     </div>
     <div class="section-spacer"></div>
@@ -480,6 +535,89 @@ function renderDatasets() {
       ${renderArtifactPanel("Training Corpora", datasets.corpora, "corpus")}
       ${renderArtifactPanel("Formatted Targets", datasets.targets, "targets")}
     </div>
+  `;
+}
+
+function renderTests() {
+  const tests = state.tests?.runs ?? [];
+  const counts = state.tests?.counts ?? { total: 0, passed: 0, failed: 0, running: 0 };
+  const groups = ["all", "core", "plugins", "server-plugin", "diffusion-plugin", "planning", "journeys", "rl-ops"];
+  const statuses = ["all", "completed", "failed", "queued", "running"];
+  return `
+    <div class="grid cards-4">
+      <article class="panel metric-card compact">
+        <div class="metric-label">Total runs</div>
+        <div class="metric-value">${escapeHtml(String(counts.total ?? 0))}</div>
+      </article>
+      <article class="panel metric-card compact">
+        <div class="metric-label">Passed runs</div>
+        <div class="metric-value">${escapeHtml(String(counts.passed ?? 0))}</div>
+      </article>
+      <article class="panel metric-card compact">
+        <div class="metric-label">Failed runs</div>
+        <div class="metric-value">${escapeHtml(String(counts.failed ?? 0))}</div>
+      </article>
+      <article class="panel metric-card compact">
+        <div class="metric-label">Running</div>
+        <div class="metric-value">${escapeHtml(String(counts.running ?? 0))}</div>
+      </article>
+    </div>
+    <div class="section-spacer"></div>
+    <div class="grid cards-2">
+      ${renderTestConsole()}
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">Filters</h3>
+          <p>Filtre por grupo, status ou termo livre.</p>
+        </div>
+        <div class="panel-body">
+          <div class="form-grid">
+            <label><span>Group</span>
+              <select class="text-input" id="tests-group-filter">
+                ${groups.map((group) => `<option value="${escapeAttr(group)}" ${group === state.testGroup ? "selected" : ""}>${escapeHtml(group)}</option>`).join("")}
+              </select>
+            </label>
+            <label><span>Status</span>
+              <select class="text-input" id="tests-status-filter">
+                ${statuses.map((status) => `<option value="${escapeAttr(status)}" ${status === state.testStatus ? "selected" : ""}>${escapeHtml(status)}</option>`).join("")}
+              </select>
+            </label>
+            <label><span>Query</span><input class="text-input" id="tests-query-filter" value="${escapeAttr(state.testQuery)}" placeholder="group, keyword, run id" /></label>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="section-spacer"></div>
+    <section class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Test runs</h3>
+        <p>Historico filtravel dos testes executados pelo cockpit.</p>
+      </div>
+      <div class="panel-body table-wrap">
+        ${tests.length ? `
+          <table>
+            <thead>
+              <tr><th>Run</th><th>Group</th><th>Status</th><th>Keyword</th><th>Tests</th><th>Passed</th><th>Failed</th><th>Duration</th><th>Created</th></tr>
+            </thead>
+            <tbody>
+              ${tests.map((item) => `
+                <tr data-test-run-id="${escapeAttr(item.run_id)}">
+                  <td class="mono">${shortId(item.run_id)}</td>
+                  <td>${escapeHtml(item.group || "—")}</td>
+                  <td><span class="tag ${escapeAttr(item.status || "unknown")}">${escapeHtml(item.status || "unknown")}</span></td>
+                  <td>${escapeHtml(item.keyword || "—")}</td>
+                  <td>${escapeHtml(String(item.tests ?? 0))}</td>
+                  <td>${escapeHtml(String(item.passed ?? 0))}</td>
+                  <td>${escapeHtml(String(item.failed ?? 0))}</td>
+                  <td>${escapeHtml(String(item.duration_s ?? 0))}</td>
+                  <td>${escapeHtml(item.created_at || "—")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        ` : renderEmptyInline("Nenhum test run combina com os filtros atuais.")}
+      </div>
+    </section>
   `;
 }
 
@@ -572,7 +710,7 @@ function renderAdmin() {
   `;
 }
 
-function renderActionConsole() {
+function renderActionConsole(includeTests = false) {
   return `
     <section class="panel">
       <div class="panel-head">
@@ -621,7 +759,66 @@ function renderActionConsole() {
               <button class="primary-button" type="submit">Run format</button>
             </div>
           </form>
+          ${includeTests ? `
+            <form class="job-form" data-test-form="dashboard">
+              <div class="form-head">
+                <strong>Run tests</strong>
+                <span class="mono">scripts/test_matrix.py</span>
+              </div>
+              <div class="form-grid">
+                <label><span>Group</span>
+                  <select class="text-input" name="group">
+                    <option value="core">core</option>
+                    <option value="plugins">plugins</option>
+                    <option value="server-plugin">server-plugin</option>
+                    <option value="diffusion-plugin">diffusion-plugin</option>
+                    <option value="planning">planning</option>
+                    <option value="journeys">journeys</option>
+                    <option value="rl-ops">rl-ops</option>
+                    <option value="all">all</option>
+                  </select>
+                </label>
+                <label class="wide"><span>Keyword</span><input class="text-input" type="text" name="keyword" placeholder="optional pytest -k expression" /></label>
+              </div>
+              <div class="button-row">
+                <button class="primary-button" type="submit">Run tests</button>
+              </div>
+            </form>
+          ` : ""}
         </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderTestConsole() {
+  return `
+    <section class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Test Runner</h3>
+        <p>Executa os grupos versionados do runner e registra o resultado para inspeção posterior.</p>
+      </div>
+      <div class="panel-body">
+        <form class="job-form" data-test-form="tests-view">
+          <div class="form-grid">
+            <label><span>Group</span>
+              <select class="text-input" name="group">
+                <option value="core">core</option>
+                <option value="plugins">plugins</option>
+                <option value="server-plugin">server-plugin</option>
+                <option value="diffusion-plugin">diffusion-plugin</option>
+                <option value="planning">planning</option>
+                <option value="journeys">journeys</option>
+                <option value="rl-ops">rl-ops</option>
+                <option value="all">all</option>
+              </select>
+            </label>
+            <label class="wide"><span>Keyword</span><input class="text-input" type="text" name="keyword" placeholder="optional pytest -k expression" /></label>
+          </div>
+          <div class="button-row">
+            <button class="primary-button" type="submit">Start test run</button>
+          </div>
+        </form>
       </div>
     </section>
   `;
@@ -760,6 +957,31 @@ function bindInteractiveRows() {
       }
     });
   });
+  document.querySelectorAll("[data-test-form]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const formData = new FormData(form);
+      const payload = Object.fromEntries(formData.entries());
+      try {
+        const job = await postJson("/api/jobs/tests", payload);
+        state.jobs = await fetchJson("/api/jobs");
+        state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
+        renderContextStrip();
+        updatePolling();
+        await render();
+        renderJobInspector(job);
+      } catch (error) {
+        renderErrorInspector(String(error));
+      }
+    });
+  });
+  document.querySelectorAll("[data-test-run-id]").forEach((row) => {
+    row.addEventListener("click", async () => {
+      const runId = row.dataset.testRunId;
+      const detail = await fetchJson(`/api/tests/${encodeURIComponent(runId)}`);
+      renderTestRunInspector(detail);
+    });
+  });
   const clearBufferButton = document.querySelector("#clear-buffer-button");
   if (clearBufferButton) {
     clearBufferButton.addEventListener("click", async () => {
@@ -789,6 +1011,46 @@ function bindInteractiveRows() {
   if (replayBucketInput) {
     replayBucketInput.addEventListener("change", async (event) => {
       state.replayBucket = event.target.value;
+      await render();
+    });
+  }
+  const testsGroupInput = document.querySelector("#tests-group-filter");
+  if (testsGroupInput) {
+    testsGroupInput.addEventListener("change", async (event) => {
+      state.testGroup = event.target.value;
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
+      await render();
+    });
+  }
+  const testsStatusInput = document.querySelector("#tests-status-filter");
+  if (testsStatusInput) {
+    testsStatusInput.addEventListener("change", async (event) => {
+      state.testStatus = event.target.value;
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
+      await render();
+    });
+  }
+  const testsQueryInput = document.querySelector("#tests-query-filter");
+  if (testsQueryInput) {
+    testsQueryInput.addEventListener("input", async (event) => {
+      state.testQuery = event.target.value;
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
+      await render();
+    });
+  }
+  const dashboardTestsGroupInput = document.querySelector("#dashboard-tests-group-filter");
+  if (dashboardTestsGroupInput) {
+    dashboardTestsGroupInput.addEventListener("change", async (event) => {
+      state.testGroup = event.target.value;
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
+      await render();
+    });
+  }
+  const dashboardTestsStatusInput = document.querySelector("#dashboard-tests-status-filter");
+  if (dashboardTestsStatusInput) {
+    dashboardTestsStatusInput.addEventListener("change", async (event) => {
+      state.testStatus = event.target.value;
+      state.tests = await fetchJson(`/api/tests?limit=50&group=${encodeURIComponent(state.testGroup)}&status=${encodeURIComponent(state.testStatus)}&query=${encodeURIComponent(state.testQuery)}`);
       await render();
     });
   }
@@ -971,6 +1233,35 @@ function renderJobInspector(job) {
           <pre class="mono">${escapeHtml(job.error)}</pre>
         </div>
       ` : ""}
+    </div>
+  `;
+}
+
+function renderTestRunInspector(run) {
+  inspectorTitle.textContent = `Test run ${shortId(run.run_id)}`;
+  inspectorBody.innerHTML = `
+    <div class="detail-list">
+      ${detailItems([
+        ["group", run.group || "—"],
+        ["status", run.status || "—"],
+        ["keyword", run.keyword || "—"],
+        ["created", run.created_at || "—"],
+        ["started", run.started_at || "—"],
+        ["finished", run.finished_at || "—"],
+        ["return code", run.return_code ?? "—"],
+      ])}
+      <div class="detail-item">
+        <div class="detail-label">summary</div>
+        <pre class="mono">${escapeHtml(JSON.stringify(run.summary || {}, null, 2))}</pre>
+      </div>
+      <div class="detail-item">
+        <div class="detail-label">command</div>
+        <pre class="mono">${escapeHtml(JSON.stringify(run.command || [], null, 2))}</pre>
+      </div>
+      <div class="detail-item">
+        <div class="detail-label">log tail</div>
+        <pre class="mono">${escapeHtml(run.log_tail || "")}</pre>
+      </div>
     </div>
   `;
 }
